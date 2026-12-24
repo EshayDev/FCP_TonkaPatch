@@ -15,7 +15,7 @@
 
 ## Installation & Config
 
-Place `FCP_TonkaPatch.asi`, `FCP_TonkaPatch.ini` and `version.dll` beside `FCPrimal.exe` in the game's `bin` folder.
+Place `FCP_TonkaPatch.asi`, `FCP_TonkaPatch.ini` and the included DLLs beside the game's executable.
 
 Configure settings in `FCP_TonkaPatch.ini`.
 
