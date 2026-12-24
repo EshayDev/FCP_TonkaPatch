@@ -101,12 +101,29 @@ namespace {
     Seek                   seek;
     std::atomic_flag       skipped;
     safetyhook::InlineHook decode;
+    bool skipLogo, trackPlayback;
+    std::atomic<ULONGLONG> movieUntil {};
+
+    // Primal keeps rendering the world under some full-screen movies. Use
+    // decoder activity, not open handles (which can be preloaded or cached).
+    // Bridge the gaps between video frames and expire even on an aborted movie.
+    void note_movie(const Movie &movie) {
+        if (movie.width < 1280 || movie.height < 720 || movie.frames < 2)
+            return;
+        const auto now = GetTickCount64();
+        const auto previous = movieUntil.exchange(now + 200, std::memory_order_relaxed);
+        if (previous <= now)
+            log::get()->info("Bink: decoding {}x{}, frame {}/{}", movie.width, movie.height,
+                             movie.frame, movie.frames);
+    }
 
     int do_frame(void *handle) {
-        if (handle && !skipped.test()) {
+        if (handle && (trackPlayback || (skipLogo && !skipped.test()))) {
             Movie movie;
             std::memcpy(&movie, handle, sizeof(movie));
-            if (movie.frame == 1 && movie.size == 73161988 && movie.frames == 750 &&
+            if (trackPlayback)
+                note_movie(movie);
+            if (skipLogo && movie.frame == 1 && movie.size == 73161988 && movie.frames == 750 &&
                 movie.width == 1920 && movie.height == 1080 && movie.rate == 30000 &&
                 movie.divisor == 1001 && movie.tracks == 6 && !skipped.test_and_set()) {
                 // Frame buffers are registered by now. Seek before the first
@@ -130,7 +147,13 @@ void early::install_warning_skip(bool epilepsy, bool autosave) {
         log::get()->warn("SkipIntro: could not start page hook worker");
 }
 
-void early::install_intro() {
+bool early::bink_playing() {
+    return GetTickCount64() < movieUntil.load(std::memory_order_relaxed);
+}
+
+void early::install_bink(bool skip, bool track) {
+    skipLogo = skip;
+    trackPlayback = track;
     const auto bink = GetModuleHandleW(L"bink2w64.dll");
     if (!bink) {
         log::get()->warn("SkipIntro: Bink not loaded");
@@ -146,13 +169,13 @@ void early::install_intro() {
 
     auto *target = reinterpret_cast<void *>(GetProcAddress(bink, "BinkDoFrame"));
     seek         = reinterpret_cast<Seek>(GetProcAddress(bink, "BinkGoto"));
-    if (target && seek) {
+    if (target && (!skipLogo || seek)) {
         auto hook = safetyhook::InlineHook::create(
             target, reinterpret_cast<void *>(&do_frame), safetyhook::InlineHook::StartDisabled);
         if (hook) {
             decode = std::move(*hook);
             if (decode.enable()) {
-                log::get()->debug("SkipIntro: watching for UbisoftLogo.bik");
+                log::get()->debug("Bink: skip logo={}, track playback={}", skipLogo, trackPlayback);
                 return;
             }
             decode.reset();

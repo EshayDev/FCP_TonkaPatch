@@ -73,8 +73,8 @@ void init::install() {
         early::install_launch(settings.jobThreads, settings.separateCores);
     if (settings.windowsShortcuts)
         hooks::install_window_management();
-    if (settings.skipIntro)
-        early::install_intro();
+    if (settings.skipIntro || settings.frameMethod)
+        early::install_bink(settings.skipIntro, settings.frameMethod != 0);
     if (settings.skipWarning || settings.skipAutosave)
         early::install_warning_skip(settings.skipWarning, settings.skipAutosave);
     if (settings.hardwareCursor)

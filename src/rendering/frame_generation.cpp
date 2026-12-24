@@ -1,4 +1,5 @@
 #include "frame_generation.h"
+#include "early/intro.hpp"
 #include "import_hook.h"
 #include "log.h"
 #include "backend.hpp"
@@ -596,6 +597,17 @@ static void free_memory_after_a_while(bool is_wanted)
 
 int frame_generation_prepare(ID3D12GraphicsCommandList* commands, const GenerationInput* input)
 {
+    // Keep presenting real frames and consume the current scene as usual, but
+    // clear all providers' interpolation history while Bink owns the picture.
+    static bool was_movie = false;
+    const bool movie = early::bink_playing();
+    if (movie != was_movie)
+    {
+        log_line("Frame Generation: Bink %s", movie ? "active, suppressing interpolation" :
+                 "ended, waiting for fresh scene frames");
+        was_movie = movie;
+    }
+    if (movie) input = nullptr;
     if (vendor_fg::selected())
     {
         scenes_in_a_row = input ? scenes_in_a_row + 1 : 0;
