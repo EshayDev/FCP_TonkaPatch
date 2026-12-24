@@ -29,6 +29,24 @@ config::Settings config::read(const std::filesystem::path &path) {
     settings.flipModel       = enabled("Flip Model");
     settings.allowTearing    = enabled("Flip Model", true, "AllowTearing");
     settings.unlockUlcRewards = enabled("ULC Rewards");
+    const auto method = [](const std::string &name) {
+        if (!_stricmp(name.c_str(), "DLSS")) return 1;
+        if (!_stricmp(name.c_str(), "FSR")) return 2;
+        if (!_stricmp(name.c_str(), "XeSS")) return 3;
+        return 0;
+    };
+    const auto upscaling = ini.get("Upscaling");
+    settings.upscaler = method(upscaling.get("Method"));
+    const auto mode = upscaling.get("Mode");
+    constexpr const char *qualities[] = {"Quality", "Balanced", "Performance", "Ultra Performance",
+                                         "Ultra Quality", "Ultra Quality Plus"};
+    for (int i = 0; i < (settings.upscaler == 3 ? 6 : 4); ++i)
+        if (!_stricmp(mode.c_str(), qualities[i]))
+            settings.quality = i;
+    if (settings.quality < 0 && !mode.empty() && _stricmp(mode.c_str(), "Native"))
+        settings.upscaler = 0;
+    if (settings.flipModel)
+        settings.frameMethod = method(ini.get("Frame Generation").get("Mode"));
     if (enabled("Job Threads")) {
         const auto value = ini.get("Job Threads").get("Workers");
         const auto end   = value.data() + value.size();

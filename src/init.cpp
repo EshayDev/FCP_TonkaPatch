@@ -14,6 +14,28 @@
 #include "hooks/window_management.hpp"
 #include "logger.hpp"
 #include "plugin_info.hpp"
+#include "rendering/backend.hpp"
+
+namespace {
+    bool runtime_available(const std::filesystem::path &folder, int method, bool frames) {
+        const auto has = [&](const wchar_t *name) {
+            std::error_code error;
+            return std::filesystem::is_regular_file(folder / name, error);
+        };
+        switch (method) {
+        case 1:
+            if (!frames) return has(L"nvngx_dlss.dll");
+            for (auto name : {L"streamline\\sl.interposer.dll", L"streamline\\sl.common.dll",
+                              L"streamline\\sl.dlss_g.dll", L"streamline\\sl.reflex.dll",
+                              L"streamline\\sl.pcl.dll", L"streamline\\nvngx_dlssg.dll"})
+                if (!has(name)) return false;
+            return true;
+        case 2: return has(L"amd_fidelityfx_dx12.dll");
+        case 3: return frames ? has(L"libxess_fg.dll") && has(L"libxell.dll") : has(L"libxess.dll");
+        default: return true;
+        }
+    }
+}
 
 void init::install() {
     wchar_t     path[MAX_PATH];
@@ -61,7 +83,26 @@ void init::install() {
         hooks::install_focus();
     if (settings.anisotropicFiltering)
         hooks::install_anisotropic_filtering();
-    if (settings.flipModel)
+    bool usePresenter = false;
+    if (settings.upscaler || settings.frameMethod) {
+        fcp::rendering::Options options;
+        options.quality = settings.quality;
+        if (runtime_available(folder, settings.upscaler, false))
+            options.method = settings.upscaler;
+        else
+            logger->warn("Upscaling: missing runtime, keeping native rendering");
+        if (runtime_available(folder, settings.frameMethod, true))
+            options.frame_method = settings.frameMethod;
+        else
+            logger->warn("Frame Generation: missing runtime, keeping standard presentation");
+        if (!fcp::rendering::start(options))
+            logger->warn("Rendering backend unavailable, keeping native rendering");
+        else
+            usePresenter = options.frame_method != 0;
+    }
+    if (usePresenter)
+        logger->info("FlipModel: leaving presentation to Frame Generation");
+    else if (settings.flipModel)
         hooks::install_flip_model(settings.allowTearing);
     if (settings.unlockUlcRewards)
         hooks::install_ulc_rewards();

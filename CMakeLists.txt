@@ -5,7 +5,7 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 
 project(FCP_TonkaPatch
     LANGUAGES CXX RC
-    VERSION 0.1.0
+    VERSION 0.2.0
 )
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -24,6 +24,10 @@ option(TONKAPATCH_WERROR "Treat warnings as errors" OFF)
 include(cmake/deps/safetyhook.cmake)
 include(cmake/deps/mINI.cmake)
 include(cmake/deps/spdlog.cmake)
+include(cmake/deps/dlss.cmake)
+include(cmake/deps/streamline.cmake)
+include(cmake/deps/fidelityfx.cmake)
+include(cmake/deps/antilag.cmake)
 
 # ---- Generated version info -------------------------------------------------
 
@@ -43,6 +47,35 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX 
 target_compile_options(${PROJECT_NAME} PRIVATE /W4 $<$<BOOL:${TONKAPATCH_WERROR}>:/WX>)
 target_link_options(${PROJECT_NAME} PRIVATE /ENTRY:patch_dll_entry)
 target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook mINI spdlog::spdlog_header_only dxgi d3d11 user32 advapi32 comctl32 gdi32)
+include(cmake/deps/xess.cmake)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    NGX::SDK Streamline::Headers FidelityFX::Headers AntiLag2::Headers
+    d3dcompiler dxguid shell32 ole32 wintrust crypt32)
+set_source_files_properties(src/rendering/frame_generation.cpp src/rendering/upscaler.cpp
+    PROPERTIES COMPILE_OPTIONS "/wd4324")
+
+# Stage the same files for local builds and release packages.
+function(stage_runtime target destination)
+    set(output_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>/${destination}")
+    add_custom_target(${target}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARGN} "${output_dir}"
+        VERBATIM)
+    add_dependencies(${PROJECT_NAME} ${target})
+    install(FILES ${ARGN} DESTINATION "${destination}")
+endfunction()
+
+stage_runtime(copy_rendering_runtime . "${DLSS_RUNTIME_DLL}" "${FFX_RUNTIME_DLL}"
+    "${XESS_DIR}/bin/libxess.dll" "${XESS_DIR}/bin/libxell.dll" "${XESS_DIR}/bin/libxess_fg.dll")
+
+set(FCP_FRAMEGEN_RUNTIME "" CACHE PATH "Streamline SDK bin/x64 folder for DLSS Frame Generation and Reflex")
+if(FCP_FRAMEGEN_RUNTIME)
+    set(streamline_dlls)
+    foreach(dll sl.interposer sl.common sl.dlss_g sl.reflex sl.pcl nvngx_dlssg)
+        list(APPEND streamline_dlls "${FCP_FRAMEGEN_RUNTIME}/${dll}.dll")
+    endforeach()
+    stage_runtime(copy_streamline_runtime streamline ${streamline_dlls})
+endif()
 
 set(config "${PROJECT_NAME}.ini")
 add_custom_target(copy_config

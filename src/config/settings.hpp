@@ -17,6 +17,9 @@ namespace config {
         bool windowsShortcuts = false;
         bool flipModel = false;
         bool allowTearing = false;
+        int upscaler = 0;
+        int quality = -1;
+        int frameMethod = 0;
         bool unlockUlcRewards = false;
     };
 
