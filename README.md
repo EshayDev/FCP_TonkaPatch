@@ -8,6 +8,7 @@
 - Limit worker threads to reduce CPU overhead on processors with many cores.
 - Spread worker threads across separate physical cores.
 - Restore Windows key shortcuts while playing.
+- Preserve vertical field of view on displays wider than 16:9.
 - Keep the game running when switching to another window.
 - Sharpen textures at steep viewing angles with 16x anisotropic filtering.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
@@ -35,6 +36,7 @@ cmake --install build/x64 --config Release --prefix out
 ## Acknowledgements
 
 - [PlayDay](https://github.com/playday3008) for [PatchFix](https://github.com/playday3008/PatchFix).
+- [RoseTheFlower](https://github.com/RoseTheFlower) for [FarCryPrimalUltrawide](https://github.com/RoseTheFlower/FarCryPrimalUltrawide)
 - [s1910238061](https://github.com/s1910238061) for [FarCry4-DLSS](https://github.com/s1910238061/FarCry4-DLSS).
 - [AMD](https://github.com/GPUOpen-LibrariesAndSDKs) for the [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and [Anti-Lag 2 SDK](https://github.com/GPUOpen-LibrariesAndSDKs/AntiLag2-SDK).
 - [Intel](https://github.com/intel) for the [XeSS SDK](https://github.com/intel/xess).

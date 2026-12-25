@@ -12,6 +12,7 @@
 #include "hooks/anisotropic_filtering.hpp"
 #include "hooks/ulc_rewards.hpp"
 #include "hooks/window_management.hpp"
+#include "hooks/ultrawide.hpp"
 #include "logger.hpp"
 #include "plugin_info.hpp"
 #include "rendering/backend.hpp"
@@ -73,6 +74,8 @@ void init::install() {
         early::install_launch(settings.jobThreads, settings.separateCores);
     if (settings.windowsShortcuts)
         hooks::install_window_management();
+    if (settings.ultrawide)
+        hooks::install_ultrawide();
     if (settings.skipIntro || settings.frameMethod)
         early::install_bink(settings.skipIntro, settings.frameMethod != 0);
     if (settings.skipWarning || settings.skipAutosave)

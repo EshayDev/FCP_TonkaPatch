@@ -26,6 +26,7 @@ config::Settings config::read(const std::filesystem::path &path) {
     settings.systemDetection = enabled("System Detection");
     settings.separateCores   = enabled("Job Threads", false, "SeparateCores");
     settings.windowsShortcuts = enabled("Window Management", false, "WindowsShortcuts");
+    settings.ultrawide = enabled("Ultrawide");
     settings.flipModel       = enabled("Flip Model");
     settings.allowTearing    = enabled("Flip Model", true, "AllowTearing");
     settings.unlockUlcRewards = enabled("ULC Rewards");

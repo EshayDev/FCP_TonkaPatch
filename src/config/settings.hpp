@@ -15,6 +15,7 @@ namespace config {
         unsigned jobThreads = 0;
         bool separateCores = false;
         bool windowsShortcuts = false;
+        bool ultrawide = false;
         bool flipModel = false;
         bool allowTearing = false;
         int upscaler = 0;
