@@ -7,7 +7,7 @@
 #include "early/launch.hpp"
 #include "early/system_detection.hpp"
 #include "hooks/flip_model.hpp"
-#include "hooks/focus.hpp"
+#include "hooks/console_variables.hpp"
 #include "hooks/hardware_cursor.hpp"
 #include "hooks/anisotropic_filtering.hpp"
 #include "hooks/ulc_rewards.hpp"
@@ -84,6 +84,8 @@ void init::install() {
         hooks::install_hardware_cursor();
     if (settings.disableFocusPause)
         hooks::install_focus();
+    if (settings.disableDepthOfField)
+        hooks::disable_depth_of_field();
     if (settings.anisotropicFiltering)
         hooks::install_anisotropic_filtering();
     bool usePresenter = false;

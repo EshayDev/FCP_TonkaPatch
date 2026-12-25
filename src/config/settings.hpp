@@ -10,6 +10,7 @@ namespace config {
         bool skipAutosave = false;
         bool hardwareCursor = false;
         bool disableFocusPause = false;
+        bool disableDepthOfField = false;
         bool anisotropicFiltering = false;
         bool systemDetection = false;
         unsigned jobThreads = 0;

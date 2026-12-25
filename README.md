@@ -11,6 +11,7 @@
 - Preserve vertical field of view on displays wider than 16:9.
 - Keep the game running when switching to another window.
 - Sharpen textures at steep viewing angles with 16x anisotropic filtering.
+- Disable depth of field during gameplay and in-engine cinematics.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
 - Upscale or apply native resolution anti-aliasing with NVIDIA DLSS, AMD FSR or Intel XeSS.
 - Generate additional frames with NVIDIA DLSS, AMD FSR or Intel XeSS Frame Generation.

@@ -22,6 +22,7 @@ config::Settings config::read(const std::filesystem::path &path) {
     settings.skipAutosave    = settings.skipIntro && enabled("Intro Skip", false, "SkipAutosaveWarning");
     settings.hardwareCursor  = enabled("Hardware Cursor");
     settings.disableFocusPause = enabled("Disable Pause on Focus Loss");
+    settings.disableDepthOfField = enabled("Disable Depth of Field");
     settings.anisotropicFiltering = enabled("Anisotropic Filtering");
     settings.systemDetection = enabled("System Detection");
     settings.separateCores   = enabled("Job Threads", false, "SeparateCores");
