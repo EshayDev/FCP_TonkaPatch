@@ -24,6 +24,8 @@ Place `FCP_TonkaPatch.asi`, `FCP_TonkaPatch.ini`, the `streamline` folder, and t
 
 Configure settings in `FCP_TonkaPatch.ini`.
 
+Use [TonkaTools](TonkaTools/) to load and reorder mod packs without replacing the game's archives.
+
 ## Building
 
 Requires CMake 3.28 or newer, Git, and Visual Studio 2026 with the C++ tools, Windows SDK and Clang (ClangCL) components.

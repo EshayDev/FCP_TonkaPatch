@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.28)
+project(FCP_TonkaTools VERSION 0.1.0 LANGUAGES CXX)
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "FCP_TonkaTools requires Windows x64")
+endif()
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+set(CMAKE_CXX_STANDARD 23)
+add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+add_compile_options(/W4 /utf-8)
+include(../cmake/deps/mINI.cmake)
+include(../cmake/deps/spdlog.cmake)
+
+add_library(loader STATIC src/archive.cpp src/fcb.cpp src/ndb.cpp src/merge.cpp src/loader.cpp src/logger.cpp)
+target_include_directories(loader PUBLIC src)
+target_link_libraries(loader PUBLIC mINI spdlog::spdlog_header_only)
+add_library(FCP_TonkaTools SHARED main.cpp)
+target_link_libraries(FCP_TonkaTools PRIVATE loader)
+target_link_options(FCP_TonkaTools PRIVATE /ENTRY:asi_entry)
+set_target_properties(FCP_TonkaTools PROPERTIES PREFIX "" SUFFIX ".asi")
+add_custom_target(stage_ini ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/FCP_TonkaTools.ini" "$<TARGET_FILE_DIR:FCP_TonkaTools>"
+    DEPENDS FCP_TonkaTools VERBATIM)
+install(FILES "$<TARGET_FILE:FCP_TonkaTools>" FCP_TonkaTools.ini DESTINATION bin)
+install(FILES tools/import_a3.py tools/a3_scripts.py tools/a3_oasis.py tools/a3_assets.py DESTINATION tools)
+install(FILES README.md DESTINATION .)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(pack-check check.cpp)
+    target_link_libraries(pack-check PRIVATE loader)
+    set_target_properties(pack-check PROPERTIES OUTPUT_NAME FCPrimal
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks/$<CONFIG>/bin")
+    add_dependencies(pack-check FCP_TonkaTools)
+    add_test(NAME pack-priority COMMAND pack-check "$<TARGET_FILE:FCP_TonkaTools>")
+endif()
