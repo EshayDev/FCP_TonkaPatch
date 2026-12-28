@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include "config/settings.hpp"
+#include "rendering/lighting.hpp"
 #include "early/intro.hpp"
 #include "early/launch.hpp"
 #include "early/system_detection.hpp"
@@ -88,6 +89,7 @@ void init::install() {
         hooks::disable_depth_of_field();
     if (settings.anisotropicFiltering)
         hooks::install_anisotropic_filtering();
+    fcp::rendering::install_lighting(settings.ambientOcclusion, settings.softShadows);
     bool usePresenter = false;
     if (settings.upscaler || settings.frameMethod) {
         fcp::rendering::Options options;

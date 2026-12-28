@@ -1,6 +1,7 @@
 #include "scene_finder.h"
 #include "context_state.h"
 #include "ground_detail.h"
+#include "lighting.hpp"
 #include "log.h"
 #include "low_resolution.h"
 #include "settings.h"
@@ -281,6 +282,7 @@ static bool use_finished_scene(ID3D11DeviceContext* context)
         return false;
     }
 
+    fcp::rendering::finish_lighting(context);
     if (scene_is_small) frame.waiting_for_dlss = upscaler_keep_scene(context, color.Get(), depth.Get(), frame.scene_size, window_size);
     else frame.dlaa_ran = upscaler_run_dlaa(context, target.Get(), color.Get(), depth.Get());
     if (frame.dlaa_ran)

@@ -11,6 +11,8 @@
 - Preserve vertical field of view on displays wider than 16:9.
 - Keep the game running when switching to another window.
 - Sharpen textures at steep viewing angles with 16x anisotropic filtering.
+- Improve ambient lighting and reflections with directional ambient occlusion.
+- Keep sun shadows sharp at contact and soften them with distance.
 - Disable depth of field during gameplay and in-engine cinematics.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
 - Upscale or apply native resolution anti-aliasing with NVIDIA DLSS, AMD FSR or Intel XeSS.
@@ -42,7 +44,7 @@ cmake --install build/x64 --config Release --prefix out
 - [RoseTheFlower](https://github.com/RoseTheFlower) for [FarCryPrimalUltrawide](https://github.com/RoseTheFlower/FarCryPrimalUltrawide)
 - [s1910238061](https://github.com/s1910238061) for [FarCry4-DLSS](https://github.com/s1910238061/FarCry4-DLSS).
 - [AMD](https://github.com/GPUOpen-LibrariesAndSDKs) for the [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and [Anti-Lag 2 SDK](https://github.com/GPUOpen-LibrariesAndSDKs/AntiLag2-SDK).
-- [Intel](https://github.com/intel) for the [XeSS SDK](https://github.com/intel/xess).
+- [Intel](https://github.com/intel) for the [XeSS SDK](https://github.com/intel/xess) and [XeGTAO](https://github.com/GameTechDev/XeGTAO).
 - [NVIDIA](https://github.com/NVIDIA) for the [DLSS SDK](https://github.com/NVIDIA/DLSS) and [Streamline](https://github.com/NVIDIA-RTX/Streamline).
 - [ThirteenAG](https://github.com/ThirteenAG) for [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)
 - [cursey](https://github.com/cursey) for [safetyhook](https://github.com/cursey/safetyhook).

@@ -24,6 +24,8 @@ config::Settings config::read(const std::filesystem::path &path) {
     settings.disableFocusPause = enabled("Disable Pause on Focus Loss");
     settings.disableDepthOfField = enabled("Disable Depth of Field");
     settings.anisotropicFiltering = enabled("Anisotropic Filtering");
+    settings.ambientOcclusion = enabled("Ambient Occlusion");
+    settings.softShadows = enabled("Soft Shadows");
     settings.systemDetection = enabled("System Detection");
     settings.separateCores   = enabled("Job Threads", false, "SeparateCores");
     settings.windowsShortcuts = enabled("Window Management", false, "WindowsShortcuts");

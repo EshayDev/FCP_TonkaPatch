@@ -12,6 +12,8 @@ namespace config {
         bool disableFocusPause = false;
         bool disableDepthOfField = false;
         bool anisotropicFiltering = false;
+        bool ambientOcclusion = false;
+        bool softShadows = false;
         bool systemDetection = false;
         unsigned jobThreads = 0;
         bool separateCores = false;

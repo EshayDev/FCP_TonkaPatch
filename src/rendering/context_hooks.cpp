@@ -1,6 +1,7 @@
 // A DirectX object starts with a table of pointers to its functions (the "vtable"). The
 // game calls DirectX through this table, so replacing an entry makes the game call us.
 #include "context_hooks.h"
+#include "lighting.hpp"
 #include "camera.h"
 #include "context_state.h"
 #include "log.h"
@@ -235,6 +236,7 @@ void context_hooks_install(ID3D11DeviceContext* context)
     }
     if (context != hooked_context) return;
 
+    fcp::rendering::refresh_lighting_hooks(context);
     void** table = *(void***)context;
     install(table, PS_SET_SAMPLERS, &our_set_samplers, original_set_samplers);
     install(table, UPDATE_SUBRESOURCE, &our_update, original_update);
