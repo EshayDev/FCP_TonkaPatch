@@ -9,10 +9,15 @@
 - Spread worker threads across separate physical cores.
 - Restore Windows key shortcuts while playing.
 - Preserve vertical field of view on displays wider than 16:9.
+- Match the field of view of hands and weapons to the unzoomed camera.
+- Restore impulse trigger vibration on compatible Xbox controllers.
 - Keep the game running when switching to another window.
+- Fix sounds that stay muffled after an obstruction clears.
 - Sharpen textures at steep viewing angles with 16x anisotropic filtering.
 - Improve ambient lighting and reflections with directional ambient occlusion.
+- Add indirect lighting from nearby surfaces visible on screen.
 - Keep sun shadows sharp at contact and soften them with distance.
+- Enable ray-traced ambient occlusion, indirect lighting and sun shadows on DXR 1.1 GPUs.
 - Disable depth of field during gameplay and in-engine cinematics.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
 - Upscale or apply native resolution anti-aliasing with NVIDIA DLSS, AMD FSR or Intel XeSS.
@@ -24,7 +29,7 @@
 
 Place `FCP_TonkaPatch.asi`, `FCP_TonkaPatch.ini`, the `streamline` folder, and the included DLLs beside the game's executable.
 
-Configure settings in `FCP_TonkaPatch.ini`.
+Configure settings in `FCP_TonkaPatch.ini`. Set `Enabled=true` under `[Ray Tracing]` to start with all three RT effects enabled.
 
 Use [TonkaTools](TonkaTools/) to load and reorder mod packs without replacing the game's archives.
 

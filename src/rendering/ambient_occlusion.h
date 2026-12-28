@@ -27,6 +27,8 @@ Texture2D<float4> noise : register(t1);
 Texture2D<float4> normals : register(t2);
 Texture2D<float2> motion : register(t4);
 Texture2D<float> history : register(t5);
+Texture2D<float4> traced : register(t6);
+Texture2D<float4> receivers : register(t7);
 SamplerState nullBorder : register(s1);
 RWTexture2D<float> result : register(u0);
 
@@ -145,6 +147,30 @@ void main(uint3 id : SV_DispatchThreadID)
     if (z > 0 && fade > 0.01)
     {
         ao = lerp(1, visibility(pixel, uv, z, world, bent), fade);
+        // A partial scene can add a missing blocker but cannot certify open space.
+        int2 q = pixel >> 1;
+        // Average the four-ray estimates before applying the one-sided
+        // contact correction. Avoid snapping a blade to one 2x2 sample.
+        uint rw,rh;
+        receivers.GetDimensions(rw,rh);
+        if (rw && rh) {
+            float sum=0, weight=0;
+            [unroll] for (int y=-1;y<=1;++y)
+            [unroll] for (int x=-1;x<=1;++x) {
+                int2 tap=q+int2(x,y);
+                int2 d=2*tap-int2(pixel);
+                float2 kernel=max(0,3-abs(d));
+                float rtZ=receivers.Load(int3(tap,0)).w;
+                float3 n=normals.Load(int3(2*tap,0)).xyz*2-1;
+                float dz=abs(rtZ-z)/max(0.03,0.008*z);
+                float a=kernel.x*kernel.y*(1-smoothstep(0.25,1,dz))*
+                    smoothstep(0.55,0.95,dot(n,world))*(rtZ>0);
+                sum+=a*traced.Load(int3(tap,0)).w;
+                weight+=a;
+            }
+            float confidence=smoothstep(0,12,weight);
+            ao=lerp(ao,min(ao,sum/max(weight,1e-5)),0.65*fade*confidence);
+        }
         bent = lerp(world, bent, fade);
         float2 velocity = motion.Load(int3(pixel, 0));
         float2 previous = uv + velocity;
@@ -153,6 +179,13 @@ void main(uint3 id : SV_DispatchThreadID)
         float oldAO = (packed >> 24) / 255.0;
         float change = abs(oldDepth - raw) / raw;
         float blend = saturate(temporal.z + temporal.w * change);
+        // A fast pan can preserve depth while exposing different occluders.
+        // Shorten RT history only where motion or a large residual warrants it.
+        if (rw && rh) {
+            float motionPx = length(velocity * sizeAndInverse.xy);
+            blend = max(blend, max(0.45*smoothstep(2,16,motionPx),
+                                   0.35*smoothstep(0.12,0.32,abs(oldAO-ao))));
+        }
         float2 edge = min(previous, 1 - previous) * sizeAndInverse.xy;
         if (oldDepth > 0 && !any((edge < 20) & (abs(velocity) * sizeAndInverse.xy > 2)))
             ao = lerp(oldAO, ao, blend);

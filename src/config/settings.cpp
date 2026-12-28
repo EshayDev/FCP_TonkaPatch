@@ -22,9 +22,14 @@ config::Settings config::read(const std::filesystem::path &path) {
     settings.skipAutosave    = settings.skipIntro && enabled("Intro Skip", false, "SkipAutosaveWarning");
     settings.hardwareCursor  = enabled("Hardware Cursor");
     settings.disableFocusPause = enabled("Disable Pause on Focus Loss");
+    settings.fixMuffledAudio = enabled("Audio", false, "FixMuffledAudio");
+    settings.impulseTriggers = enabled("Impulse Triggers");
+    settings.matchViewmodelFov = enabled("Viewmodel FOV");
     settings.disableDepthOfField = enabled("Disable Depth of Field");
     settings.anisotropicFiltering = enabled("Anisotropic Filtering");
     settings.ambientOcclusion = enabled("Ambient Occlusion");
+    settings.diffuseGI = enabled("Global Illumination");
+    settings.rayTracing = enabled("Ray Tracing");
     settings.softShadows = enabled("Soft Shadows");
     settings.systemDetection = enabled("System Detection");
     settings.separateCores   = enabled("Job Threads", false, "SeparateCores");

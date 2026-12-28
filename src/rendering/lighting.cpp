@@ -1,4 +1,7 @@
 #include "lighting.hpp"
+#include "diffuse_gi.hpp"
+#include "rt_geometry.hpp"
+#include "rt_sun.hpp"
 #include "directional_occlusion.h"
 #include "ambient_occlusion.h"
 #include "log.h"
@@ -12,16 +15,17 @@
 #include <safetyhook/inline_hook.hpp>
 
 namespace {
+    namespace rt_geometry = fcp::rendering::rt_geometry;
     template<class Shader>
     using Create = HRESULT(STDMETHODCALLTYPE *)(ID3D11Device *, const void *, SIZE_T,
                                                 ID3D11ClassLinkage *, Shader **);
     Create<ID3D11ComputeShader> createCompute;
     Create<ID3D11PixelShader> createPixel;
-    bool useAO, useShadows;
+    bool useAO, useShadows, useGI, useRT;
     constexpr GUID replacementId{0x16bbd912,0x1304,0x49cc,{0xb0,0xd6,0x60,0x1f,0xbd,0x93,0xbe,0x15}};
     constexpr UINT directionalSlot = 120;
     constexpr GUID passId{0x702cbdd2,0x1cf4,0x45d0,{0x91,0xe3,0xd8,0x3c,0x50,0xc2,0xb0,0x14}};
-    enum class Pass { Other, Gather, Resolve };
+    enum class Pass { Other, Gather, Resolve, Tiled };
 
     Pass passOf(ID3D11DeviceChild* shader) {
         UINT size = sizeof(Pass);
@@ -101,10 +105,20 @@ namespace {
         ComPtr<ID3D11ComputeShader> shader;
         context->CSGetShader(&shader, nullptr, nullptr);
         const auto pass = passOf(shader.Get());
-        if (pass == Pass::Gather) {
+        if (pass == Pass::Tiled) {
+            ComPtr<ID3D11ShaderResourceView> native;
+            if (useRT && z == 1 && rt_geometry::sun())
+                native = rt_sun::bind(context, shader.Get(), rt_geometry::sun(), x, y);
+            dispatch(context,x,y,z);
+            if (native) context->CSSetShaderResources(5, 1, native.GetAddressOf());
+            if (useGI) diffuse_gi::apply(context, shader.Get(), x, y, z);
+            return;
+        } else if (pass == Pass::Gather) {
+            if (useRT) rt_geometry::gather(context);
+            if (!useAO) return dispatch(context,x,y,z);
             auto& ao = hybrid();
             bindDirectional(context, nullptr);
-            // Always let SSBC own the game's temporal history, including on F24.
+            // SSBC owns the game's temporal history.
             context->Dispatch(x,y,z);
             ao.gathered = false;
             auto detail = replacementFor(shader.Get());
@@ -121,8 +135,14 @@ namespace {
             auto* prior = valid ? ao.previous.srv.Get() : nullptr;
             context->CSSetShaderResources(5, 1, &prior);
             context->CSSetUnorderedAccessViews(0, 1, ao.current.uav.GetAddressOf(), nullptr);
+            ID3D11ShaderResourceView* savedRT[2]{};
+            context->CSGetShaderResources(6, 2, savedRT);
+            ID3D11ShaderResourceView* rt[]{rt_geometry::lighting(), rt_geometry::positions()};
+            context->CSSetShaderResources(6, 2, rt);
             context->CSSetShader(detail.Get(), nullptr, 0);
             context->Dispatch(x,y,z);
+            context->CSSetShaderResources(6, 2, savedRT);
+            for (auto* view : savedRT) if (view) view->Release();
             context->CSSetShader(shader.Get(), nullptr, 0);
             context->CSSetUnorderedAccessViews(0, 1, output.GetAddressOf(), nullptr);
             context->CSSetShaderResources(5, 1, history.GetAddressOf());
@@ -308,7 +328,8 @@ namespace {
         constexpr UINT32 gather[] = {0x43425844, 0xbf02ace4, 0xb1f1a1f2, 0xc9c6b753, 0x6b9de491};
         constexpr UINT32 filterA[] = {0x43425844, 0xc40a4f01, 0x5e89b468, 0xed01e92a, 0x43e51d4b};
         constexpr UINT32 filterB[] = {0x43425844, 0xf1a18642, 0x3ee36780, 0x3d1c7924, 0xd156b521};
-        if (out && !linkage && data && size == 8184 && !std::memcmp(data, gather, sizeof gather)) {
+        const bool isGather = out && !linkage && data && size == 8184 && !std::memcmp(data, gather, sizeof gather);
+        if (useAO && isGather) {
             static Program ao;
             HRESULT hr = ao.replace(createCompute, device, out, "Ambient Occlusion",
                                     AMBIENT_OCCLUSION_SOURCE, "cs_5_0");
@@ -316,7 +337,7 @@ namespace {
                 hookContext(device);
                 return pairShader(createCompute, device, data, size, out, Pass::Gather);
             }
-        } else if (out && !linkage && data &&
+        } else if (useAO && out && !linkage && data &&
                    ((size == 2200 && !std::memcmp(data, filterA, sizeof filterA)) ||
                     (size == 4148 && !std::memcmp(data, filterB, sizeof filterB)))) {
             static Program denoise;
@@ -326,16 +347,20 @@ namespace {
                 hookContext(device);
                 return pairShader(createCompute, device, data, size, out, Pass::Resolve);
             }
-        } else if (out && !linkage && replaceLighting(createCompute, device, data, size, out)) {
-            return S_OK;
         }
-        return createCompute(device, data, size, linkage, out);
+        const bool patched = useAO && out && !linkage && replaceLighting(createCompute, device, data, size, out);
+        const HRESULT hr = patched ? S_OK : createCompute(device, data, size, linkage, out);
+        if (useGI && SUCCEEDED(hr) && out && *out && !linkage && diffuse_gi::matches(data, size)) {
+            tag(*out, Pass::Tiled);
+            hookContext(device);
+        }
+        return hr;
     }
 
     HRESULT STDMETHODCALLTYPE pixel(ID3D11Device *device, const void *data, SIZE_T size,
                                     ID3D11ClassLinkage *linkage, ID3D11PixelShader **out) {
         const int v = useShadows && out && !linkage && data ? sun_shadow::variant(data, size) : -1;
-        if (v >= 0 && v < 16) {
+        if (useShadows && v >= 0 && v < 16) {
             static Program shadows[16];
             const D3D_SHADER_MACRO defines[] = {
                 {"ATLAS", v & 1 ? "1" : "0"},
@@ -343,34 +368,46 @@ namespace {
                 {nullptr, nullptr}};
             HRESULT hr = shadows[v].replace(createPixel, device, out, "Soft Shadows",
                                             sun_shadow::source, "ps_5_0", defines, v, data, size);
-            if (SUCCEEDED(hr)) return hr;
+            if (SUCCEEDED(hr)) {
+                if (useRT) rt_geometry::tagSun(*out);
+                return hr;
+            }
         } else if (useAO && out && !linkage && replaceLighting(createPixel, device, data, size, out)) {
             return S_OK;
         }
-        return createPixel(device, data, size, linkage, out);
+        const auto hr = createPixel(device, data, size, linkage, out);
+        if (useRT && v >= 0 && SUCCEEDED(hr)) rt_geometry::tagSun(*out);
+        return hr;
     }
 }
 
 void fcp::rendering::refresh_lighting_hooks(ID3D11DeviceContext* context) {
-    if (!context || !useAO) return;
+    if (!context || !(useAO || useGI)) return;
     void** table = *reinterpret_cast<void***>(context);
+    if (useRT) rt_geometry::hookDraws(context);
     DispatchHooks::attach(table[41], "Dispatch");
     RuntimeHooks<onSetCompute, SetCompute>::attach(table[69], "CSSetShader");
 }
 
-void fcp::rendering::install_lighting(bool ambientOcclusion, bool softShadows) {
-    useAO = ambientOcclusion;
-    useShadows = softShadows;
+void fcp::rendering::install_lighting(bool ambientOcclusion, bool softShadows, bool diffuseGI, bool rayTracing) {
+    useRT = rayTracing;
+    // RT reuses the same passes for reconstruction and missing geometry.
+    useGI = diffuseGI || useRT;
+    useAO = ambientOcclusion || useRT;
+    useShadows = softShadows || useRT;
     // Install independently of the presenter. The scaled-resolution terrain
     // hook chains through this CreatePixelShader entry when enabled.
-    if (ambientOcclusion)
-        log_line("Ambient Occlusion: %s", device_hook_creation(18, (void *)&compute, (void **)&createCompute)
-                     ? "watching for SSBC" : "hook unavailable");
-    if (softShadows || ambientOcclusion)
+    if (useAO || useGI)
+        log_line("Lighting: AO %d, GI %d, %s", useAO, useGI,
+                 device_hook_creation(18, (void *)&compute, (void **)&createCompute)
+                     ? "watching compute shaders" : "compute hook unavailable");
+    if (useShadows || useAO)
         log_line("Lighting: %s", device_hook_creation(15, (void *)&pixel, (void **)&createPixel)
                      ? "watching pixel shaders" : "pixel hook unavailable");
+    if (useRT) rt_geometry::install();
 }
 
 void fcp::rendering::finish_lighting(ID3D11DeviceContext* context) {
+    if (useRT) rt_geometry::finish();
     if (useAO) bindDirectional(context, nullptr);
 }

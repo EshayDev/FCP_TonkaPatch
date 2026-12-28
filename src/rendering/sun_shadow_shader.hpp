@@ -111,23 +111,13 @@ float edgeFade(float3 p)
     return saturate(10 * min(edge.x, min(edge.y, edge.z)));
 }
 
-// Match Primal's separable PCF beyond the near split. A single comparison
-// misses sub-texel canopy coverage here; receiver bias can erase it entirely.
-float distantSun(float3 p, int slice, bool last)
+// Native near-to-middle transitions always use nine taps, even when the
+// middle split is also the final one. Non-near pixels run native code.
+float middleSun(float3 p)
 {
     float2 grid = p.xy * mapSize.xy + 0.5;
     float2 f = frac(grid);
     float2 base = floor(grid) - 0.5;
-    if (last)
-    {
-        float2 a = 3 - 2*f, b = 1 + 2*f;
-        float2 lo = (base - 1 + (2-f)/a) * mapSize.zw;
-        float2 hi = (base + 1 + f/b) * mapSize.zw;
-        return (a.x*a.y*cascades.SampleCmpLevelZero(shadowSampler, float3(lo,slice), p.z)
-              + b.x*a.y*cascades.SampleCmpLevelZero(shadowSampler, float3(hi.x,lo.y,slice), p.z)
-              + a.x*b.y*cascades.SampleCmpLevelZero(shadowSampler, float3(lo.x,hi.y,slice), p.z)
-              + b.x*b.y*cascades.SampleCmpLevelZero(shadowSampler, float3(hi,slice), p.z)) / 16;
-    }
     float2 weights[3] = {4 - 3*f, float2(7,7), 1 + 3*f};
     float2 offsets[3] = {-2 + (3 - 2*f)/weights[0], (3 + f)/7, 2 + f/weights[2]};
     float sum = 0;
@@ -136,7 +126,7 @@ float distantSun(float3 p, int slice, bool last)
     {
         float2 uv = (base + float2(offsets[col].x,offsets[row].y)) * mapSize.zw;
         sum += weights[col].x * weights[row].y *
-               cascades.SampleCmpLevelZero(shadowSampler, float3(uv,slice), p.z);
+                      cascades.SampleCmpLevelZero(shadowSampler, float3(uv,1), p.z);
     }
     return sum / 144;
 }
@@ -172,7 +162,7 @@ float filteredSun(float3 p, float kernel[8], float norm, int pairs)
 // than screen-space noise so this works without a temporal AA pass.
 // https://wojtsterna.com/wp-content/uploads/2023/02/contact_hardening_soft_shadows.pdf
 // https://github.com/GPUOpen-Effects/ShadowFX
-float filterSun(float3 p, float3 dx, float3 dy)
+float filterSun(float3 p, float3 dx, float3 dy, out float polarity)
 {
     const int slice = 0, i = 0;
     float3 x = project(float4(dx,0),i), y = project(float4(dy,0),i);
@@ -197,7 +187,7 @@ float filterSun(float3 p, float3 dx, float3 dy)
     float stored = cascades.Load(int4(probe,slice,0));
     float reference = stored < 0.5 ? 0.75 : 0.25;
     float test = cascades.SampleCmpLevelZero(shadowSampler, float3((probe+0.5)*mapSize.zw,slice), reference);
-    float polarity = (test > 0.5) == (stored > reference) ? 1 : -1;
+    polarity = (test > 0.5) == (stored > reference) ? 1 : -1;
 
     // Cover the outer diagonals too. Estimate the mean separation before
     // clamping, so a few close leaves don't erase a high canopy's penumbra.
@@ -230,18 +220,46 @@ float filterSun(float3 p, float3 dx, float3 dy)
     // variance (r^2/4) to Primal's native kernel. At contact use the
     // exact original weights. Normalize after truncation to conserve light.
     const float native[8] = {16,12,5,1,0,0,0,0};
-    [branch] if (radius <= 0.15) return filteredSun(p, native, 52, 4);
-    float kernel[8];
-    float norm = 0;
-    float variance = 82.0/52 + 0.25 * radius * radius;
-    float spread = smoothstep(0.15, 1.25, radius);
-    [unroll] for (int n=0; n<=6; ++n)
+    float result = 1;
+    [branch] if (radius <= 0.15)
     {
-        kernel[n] = lerp(native[n], 16 * exp(-0.5*n*n/variance), spread);
-        norm += kernel[n] * (n == 0 ? 1 : 2);
+        result = filteredSun(p, native, 52, 4);
     }
-    kernel[7] = 0;
-    return filteredSun(p, kernel, norm, 7);
+    else
+    {
+        float kernel[8] = {0,0,0,0,0,0,0,0};
+        float norm = 0;
+        float variance = 82.0/52 + 0.25 * radius * radius;
+        float spread = smoothstep(0.15, 1.25, radius);
+        [unroll] for (int n=0; n<=6; ++n)
+        {
+            kernel[n] = lerp(native[n], 16 * exp(-0.5*n*n/variance), spread);
+            norm += kernel[n] * (n == 0 ? 1 : 2);
+        }
+        result = filteredSun(p, kernel, norm, 7);
+    }
+    return result;
+}
+
+// A caster can leave the close split before its receiver reaches the blend
+// band. Use current wider-map coverage, not screen history, so moving away
+// from a tree or removing a caster cannot leave stale silhouettes.
+float coverMissingCasters(float visibility, float3 p, float polarity)
+{
+    float edge = smoothstep(0.0, 0.5, edgeFade(p));
+    float texel = mapSize.z / max(length(rows[3].xyz), 1e-8);
+    // Reject the ground itself and small depth mismatches on sloped terrain.
+    p.z -= polarity * max(0.15, 3 * texel) * length(rows[5].xyz);
+    if (!inside(p) || edge <= 0) return visibility;
+    // Keep bilinear footprints one texel apart. A wider gap splits the
+    // response of a one-texel branch into two dark ridges during a strafe.
+    float2 d = 0.5 * mapSize.zw;
+    float wider = 0;
+    [unroll] for (int y=-1; y<=1; y+=2)
+    [unroll] for (int x=-1; x<=1; x+=2)
+        wider += cascades.SampleCmpLevelZero(shadowSampler, float3(p.xy + float2(x,y)*d,1), p.z);
+    wider *= 0.25;
+    return visibility - edge * 0.85 * max(0, visibility - wider);
 }
 
 float4 main(centroid noperspective float4 pos : SV_Position, float4 tex : TEXCOORD0) : SV_Target
@@ -261,10 +279,14 @@ float4 main(centroid noperspective float4 pos : SV_Position, float4 tex : TEXCOO
     // This discard is a branch marker. spliceNative replaces it with the
     // original shader body, including its return, before creating the PS.
     if (!inside(nearP) || shadowParams.z < 1) discard;
-    float result = filterSun(nearP,dx,dy);
+    float polarity;
+    float result = filterSun(nearP,dx,dy,polarity);
+    float3 middleP = project(world,3);
+    [branch] if (inside(middleP) && result > 0)
+        result = coverMissingCasters(result,middleP,polarity);
     float fade = edgeFade(nearP);
     [branch] if (fade < 1)
-        result = lerp(distantSun(project(world,3),1,shadowParams.z == 1),result,fade);
+        result = lerp(middleSun(middleP),result,fade);
 #if CLOUD
     result *= cloudVisibility(world.xyz);
 #endif

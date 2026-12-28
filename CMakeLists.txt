@@ -43,10 +43,22 @@ add_library(${PROJECT_NAME} SHARED ${SOURCES} "${GENERATED_DIR}/${PROJECT_NAME}.
 set_target_properties(${PROJECT_NAME} PROPERTIES
     CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF PREFIX "" SUFFIX ".asi")
 target_include_directories(${PROJECT_NAME} PRIVATE src "${GENERATED_DIR}")
+find_program(FCP_DXC dxc HINTS
+    "$ENV{WindowsSdkDir}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+    "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+if(FCP_DXC)
+    set(trace_header "${GENERATED_DIR}/rt_trace_dxil.h")
+    add_custom_command(OUTPUT "${trace_header}"
+        COMMAND "${FCP_DXC}" -T cs_6_5 -E main -O3 -WX -Fh "${trace_header}" -Vn fcpTraceDXIL
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/rendering/rt_trace.hlsl"
+        DEPENDS src/rendering/rt_trace.hlsl VERBATIM)
+    target_sources(${PROJECT_NAME} PRIVATE "${trace_header}")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE FCP_HAVE_DXR=1)
+endif()
 target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX SPDLOG_WCHAR_FILENAMES UNICODE _UNICODE)
 target_compile_options(${PROJECT_NAME} PRIVATE /W4 $<$<BOOL:${TONKAPATCH_WERROR}>:/WX>)
 target_link_options(${PROJECT_NAME} PRIVATE /ENTRY:patch_dll_entry)
-target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook mINI spdlog::spdlog_header_only dxgi d3d11 user32 advapi32 comctl32 gdi32)
+target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook mINI spdlog::spdlog_header_only dxgi d3d11 user32 advapi32 comctl32 gdi32 runtimeobject)
 include(cmake/deps/xess.cmake)
 target_link_libraries(${PROJECT_NAME} PRIVATE
     NGX::SDK Streamline::Headers FidelityFX::Headers AntiLag2::Headers

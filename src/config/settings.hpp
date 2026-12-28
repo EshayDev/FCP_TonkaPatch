@@ -10,9 +10,14 @@ namespace config {
         bool skipAutosave = false;
         bool hardwareCursor = false;
         bool disableFocusPause = false;
+        bool fixMuffledAudio = false;
+        bool impulseTriggers = false;
+        bool matchViewmodelFov = false;
         bool disableDepthOfField = false;
         bool anisotropicFiltering = false;
         bool ambientOcclusion = false;
+        bool diffuseGI = false;
+        bool rayTracing = false;
         bool softShadows = false;
         bool systemDetection = false;
         unsigned jobThreads = 0;

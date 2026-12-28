@@ -8,6 +8,8 @@
 #include "early/launch.hpp"
 #include "early/system_detection.hpp"
 #include "hooks/flip_model.hpp"
+#include "hooks/audio.hpp"
+#include "hooks/impulse_triggers.hpp"
 #include "hooks/console_variables.hpp"
 #include "hooks/hardware_cursor.hpp"
 #include "hooks/anisotropic_filtering.hpp"
@@ -77,6 +79,8 @@ void init::install() {
         hooks::install_window_management();
     if (settings.ultrawide)
         hooks::install_ultrawide();
+    if (settings.matchViewmodelFov)
+        hooks::install_viewmodel_fov();
     if (settings.skipIntro || settings.frameMethod)
         early::install_bink(settings.skipIntro, settings.frameMethod != 0);
     if (settings.skipWarning || settings.skipAutosave)
@@ -85,11 +89,15 @@ void init::install() {
         hooks::install_hardware_cursor();
     if (settings.disableFocusPause)
         hooks::install_focus();
+    if (settings.fixMuffledAudio)
+        hooks::install_audio_fix();
+    if (settings.impulseTriggers)
+        hooks::install_impulse_triggers();
     if (settings.disableDepthOfField)
         hooks::disable_depth_of_field();
     if (settings.anisotropicFiltering)
         hooks::install_anisotropic_filtering();
-    fcp::rendering::install_lighting(settings.ambientOcclusion, settings.softShadows);
+    fcp::rendering::install_lighting(settings.ambientOcclusion, settings.softShadows, settings.diffuseGI, settings.rayTracing);
     bool usePresenter = false;
     if (settings.upscaler || settings.frameMethod) {
         fcp::rendering::Options options;
