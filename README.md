@@ -29,7 +29,7 @@
 
 Place `FCP_TonkaPatch.asi`, `FCP_TonkaPatch.ini`, the `streamline` folder, and the included DLLs beside the game's executable.
 
-Configure settings in `FCP_TonkaPatch.ini`. Set `Enabled=true` under `[Ray Tracing]` to start with all three RT effects enabled.
+Configure settings in `FCP_TonkaPatch.ini`.
 
 Use [TonkaTools](TonkaTools/) to load and reorder mod packs without replacing the game's archives.
 
