@@ -59,6 +59,10 @@ namespace {
         return hr;
     }
 
+    struct VertexTag {
+        rt_scene::Kind kind;
+        bool validated;
+    };
     template<class Shader>
     HRESULT (STDMETHODCALLTYPE* createShader)(ID3D11Device*, const void*, SIZE_T,
                                               ID3D11ClassLinkage*, Shader**);
@@ -70,25 +74,20 @@ namespace {
             if constexpr (std::is_same_v<Shader, ID3D11PixelShader>) {
                 const bool opaque = rt_scene::opaqueShader(data,size);
                 (*out)->SetPrivateData(tagId, sizeof opaque, &opaque);
-            } else (*out)->SetPrivateData(tagId, 16, static_cast<const BYTE*>(data) + 4);
-        }
-        return hr;
-    }
-
-    struct Hash {
-        char text[33] = "unknown";
-        explicit Hash(ID3D11DeviceChild* shader) {
-            BYTE bytes[16];
-            UINT n = sizeof bytes;
-            if (shader && SUCCEEDED(shader->GetPrivateData(tagId, &n, bytes)) && n == sizeof bytes) {
+            } else {
+                const auto* bytes = static_cast<const BYTE*>(data) + 4;
+                char text[33]{};
                 constexpr char digits[] = "0123456789abcdef";
-                for (UINT i = 0; i < n; ++i) {
+                for (UINT i = 0; i < 16; ++i) {
                     text[2*i] = digits[bytes[i] >> 4];
                     text[2*i+1] = digits[bytes[i] & 15];
                 }
+                const VertexTag tag{rt_scene::classify(text), rt_scene::validated(text)};
+                (*out)->SetPrivateData(tagId, sizeof tag, &tag);
             }
         }
-    };
+        return hr;
+    }
 
     using namespace rt_scene;
     struct Sample {
@@ -124,6 +123,15 @@ namespace {
         std::shared_ptr<History> measured;
         std::future<HRESULT> worker;
         UINT polls{};
+        Scene::View startView{};
+        UINT part{}, parts{1};
+        bool accepts(UINT count, UINT first, INT base) const {
+            if (parts == 1) return true;
+            // Mesh ranges, not draw order: culling a draw must not shift
+            // the partition of every other mesh in the frame.
+            UINT key = count * 0x9e3779b9u ^ first * 0x85ebca6bu ^ UINT(base) * 0xc2b2ae35u;
+            return (key >> 31) == part;
+        }
         bool depth{}, lit{}, decoded{};
         Scene::View view() const {
             const auto* f = geometry.camera[14];
@@ -162,6 +170,13 @@ namespace {
             return S_OK;
         }
     };
+    bool closeViews(Scene::View a, Scene::View b) {
+        const auto dot = [](Vertex x, Vertex y) { return x.x*y.x+x.y*y.y+x.z*y.z; };
+        const Vertex d{a.origin.x-b.origin.x,a.origin.y-b.origin.y,a.origin.z-b.origin.z};
+        const auto x=a.forward, y=b.forward;
+        const float norm=dot(x,x)*dot(y,y);
+        return dot(d,d)<1.f && norm>.01f && dot(x,y)>.99756f*std::sqrt(norm); // 4 degrees
+    }
     struct Renderer {
         Bridge bridge;
         ComPtr<ID3D11ComputeShader> prepare;
@@ -177,6 +192,7 @@ namespace {
         bool queued{};
         UINT viewMask{1};
         Scene::View latestCamera{};
+        bool steady{};
         ULONGLONG sampledAt{};
 
         bool selectView(ULONGLONG now) {
@@ -199,7 +215,9 @@ namespace {
                 D3D11_MAPPED_SUBRESOURCE m{};
                 if (FAILED(ctx->Map(probe.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return false;
                 const auto* c = static_cast<const float*>(m.pData);
-                latestCamera = {{c[168],c[169],c[170]}, {c[56],c[57],c[58]}};
+                const Scene::View cameraNow{{c[168],c[169],c[170]}, {c[56],c[57],c[58]}};
+                steady = now-sampledAt < 50 && closeViews(latestCamera,cameraNow);
+                latestCamera = cameraNow;
                 sampledAt = now;
                 ctx->Unmap(probe.Get(),0);
                 queued = false;
@@ -306,10 +324,13 @@ namespace {
     }
 
     void captureDraw(ID3D11DeviceContext* ctx, UINT count, UINT instances, UINT first, INT base, UINT start) {
+        if (!pending->accepts(count,first,base)) return;
         ComPtr<ID3D11VertexShader> vs;
         ctx->VSGetShader(&vs, nullptr, nullptr);
-        const Hash hash(vs.Get());
-        const auto kind = classify(hash.text);
+        VertexTag tag{};
+        UINT tagSize = sizeof tag;
+        if (!vs || FAILED(vs->GetPrivateData(tagId,&tagSize,&tag)) || tagSize != sizeof tag) return;
+        const auto kind = tag.kind;
         if (kind == Kind::None) return;
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         ctx->IAGetPrimitiveTopology(&topology);
@@ -343,7 +364,7 @@ namespace {
         }
         if (e.index || e.slot || e.offset || e.format != DXGI_FORMAT_R16G16B16A16_SINT ||
             _stricmp(e.semantic, "POSITION")) return;
-        if (!validated(hash.text)) {
+        if (!tag.validated) {
             ComPtr<ID3D11PixelShader> ps;
             ctx->PSGetShader(&ps,nullptr,nullptr);
             bool opaque = false;
@@ -528,8 +549,27 @@ void gather(ID3D11DeviceContext* ctx) {
     const bool refresh = !renderer || renderer->width != (d.Width+1)/2 ||
         renderer->height != (d.Height+1)/2 || renderer->refresh(ctx);
     if (recording.exchange(nullptr)) {
-        pending->geometry.finish(ctx);
-        pending->depth = pending->radiance.depth(ctx, std::addressof(readback.depth));
+        if (pending->parts > 1 && (!renderer || !renderer->steady ||
+            !closeViews(pending->startView, renderer->latestCamera) ||
+            renderer->width != (d.Width+1)/2 || renderer->height != (d.Height+1)/2)) {
+            // Never publish a partial capture across a turn or teleport.
+            pending->parts = 1;
+            pending->part = 0;
+            if (pending->geometry.begin(ctx, std::addressof(readback.geometry), std::addressof(readback.local)))
+                recording = ctx;
+            else {
+                delete pending;
+                pending = nullptr;
+                nextCaptureAt = GetTickCount64()+failureBackoffMs;
+            }
+        } else if (++pending->part < pending->parts) {
+            recording = ctx;
+        } else {
+            // Rigid transforms are world-space. Use a single camera,
+            // depth and HDR snapshot from the last part for all of them.
+            pending->geometry.finish(ctx);
+            pending->depth = pending->radiance.depth(ctx, std::addressof(readback.depth));
+        }
     } else if (pending) {
         ++pending->polls;
         HRESULT hr;
@@ -549,6 +589,11 @@ void gather(ID3D11DeviceContext* ctx) {
     } else if (refresh && GetTickCount64() >= nextCaptureAt) {
         auto next = std::make_unique<Snapshot>();
         next->context = ctx;
+        if (renderer && renderer->steady && GetTickCount64()-renderer->sampledAt < 50 &&
+            renderer->width == (d.Width+1)/2 && renderer->height == (d.Height+1)/2) {
+            next->startView = renderer->latestCamera;
+            next->parts = 2;
+        }
         if (next->geometry.begin(ctx, std::addressof(readback.geometry), std::addressof(readback.local))) {
             // Limit capture starts, not activation: preparation counts toward the interval.
             nextCaptureAt = GetTickCount64()+captureIntervalMs;

@@ -100,17 +100,29 @@ namespace {
         float2 probe = floor(start+(dx+dy)*0.125)+0.5;
         bool lit = cascades.SampleCmpLevelZero(comparison,float3(probe/size,layer),refZ)>0.5;
         float front = lit == (depths[0]>refZ) ? lo : hi;
+        // On a grazing surface the back of a single cell can be well
+        // behind its front. Keep a continuous slope, but never bridge a
+        // sudden jump from a foreground cutout to the ground behind it.
+        float stepZ = 0;
+        [unroll] for (int j=0;j<16;++j) {
+            if (j%4) stepZ=max(stepZ,abs(depths[j]-depths[max(0,j-1)]));
+            if (j>=4) stepZ=max(stepZ,abs(depths[j]-depths[max(0,j-4)]));
+        }
+        bool slope = stepZ*length(w)<0.15 && (hi-lo)*length(w)<0.75;
         float weight=0, sum=0;
         uint coverage=0;
         [unroll] for (int k=0;k<16;++k) {
             float z = depths[k];
-            float a = z>0 && z<1 ? 1-smoothstep(0.20,0.60,abs(z-front)*length(w)) : 0;
+            float a = z>0 && z<1 ? (slope ? 1 : 1-smoothstep(0.20,0.60,abs(z-front)*length(w))) : 0;
             sum+=z*a;
             weight+=a;
             if (a>=0.5) coverage |= 1u<<k;
         }
         float3 relative = lateral + w*(sum/max(1,weight)-depthBase);
-        return float4(camera.xyz+relative,1+coverage);
+        // Reserve one extra code for solid, steep cells. Flat cells next
+        // to holes must keep their original footprint.
+        bool steep = coverage==65535 && slope && (hi-lo)*length(w)>.1;
+        return float4(camera.xyz+relative,steep ? 65537 : 1+coverage);
     }
     [numthreads(8,8,1)]
     void main(uint3 id : SV_DispatchThreadID) {
@@ -124,14 +136,26 @@ namespace {
         float4 samplePoint = world.Load(int3(id.xy,0));
         // FP16 sharing is supported on devices that reject shared FP32 RGBA.
         // Each byte is exactly representable, unlike a full 16-bit mask.
-        uint bits = uint(max(0,samplePoint.w-1));
-        outputMap[id.xy+uint2(0,256)] = float4(bits&255,bits>>8,0,0);
+        uint bits = uint(clamp(samplePoint.w-1,0,65535));
+        float3 p = samplePoint.xyz-origin.xyz;
+        // Preserve the two lateral components of the FP16 rounding error
+        // in the unused channels beside the cutout mask. Along the light
+        // axis this error only changes the hit distance, not the silhouette.
+        float2 residual = 0;
+        if (samplePoint.w>0 && all(abs(p)<65504)) {
+            float3 u = world.Load(int3(254,255,0)).xyz;
+            float3 v = world.Load(int3(255,255,0)).xyz;
+            float3 delta = p-f16tof32(f32tof16(p));
+            residual = float2(dot(delta,u),dot(delta,v))/max(float2(dot(u,u),dot(v,v)),1e-12);
+            p = f16tof32(f32tof16(p));
+        }
+        outputMap[id.xy+uint2(0,256)] = float4(bits&255,bits>>8,residual);
         if (samplePoint.w<0) {
             outputMap[id.xy] = samplePoint;
             return;
         }
-        float3 p = samplePoint.xyz-origin.xyz;
-        outputMap[id.xy] = samplePoint.w>0 && all(abs(p)<65504) ? float4(p,2) : 0;
+        float kind = samplePoint.w==65537 ? 4 : (bits==65535 ? 3 : 2);
+        outputMap[id.xy] = samplePoint.w>0 && all(abs(p)<65504) ? float4(p,kind) : 0;
     }
     #endif
     )hlsl";

@@ -121,7 +121,7 @@ namespace rt_scene {
         const auto reserve = [&](const Source &src) -> Slice {
             if (src.immutable) {
                 auto it = meshes.find({src.buffer.Get(), src.offset, src.size});
-                if (it != meshes.end()) return it->second.second;
+                if (it != meshes.end()) return it->second;
             }
             const Slice slice{next, src.size};
             next += (src.size + 15u) & ~15u;
@@ -132,9 +132,14 @@ namespace rt_scene {
         if (sector ? terrainBytes + (next - used) > terrainCapacity : next - terrainBytes > capacity) return;
         const auto store = [&](const Source &src, Slice slice) {
             if (!slice.size || slice.offset < used) return;
-            src.copy(ctx, local ? local.Get() : staging.Get(), slice.offset);
-            if (src.immutable)
-                meshes.emplace(Key{src.buffer.Get(), src.offset, src.size}, std::pair{src.buffer, slice});
+            if (src.immutable) {
+                // Immutable bindings can outlive the draw. Retain the resource
+                // and issue copies in destination order during readback.
+                copies.push_back({src.buffer, src.offset, slice});
+                meshes.emplace(Key{src.buffer.Get(), src.offset, src.size}, slice);
+            } else {
+                src.copy(ctx, local ? local.Get() : staging.Get(), slice.offset);
+            }
         };
         try {
             records.push_back(record);
@@ -171,11 +176,22 @@ namespace rt_scene {
         if (data) return S_OK;
         // Spread mesh traffic alongside the HDR slices, keeping the
         // previous scene active until the final copy retires.
-        if (local && transferred < used) {
+        if ((local && transferred < used) || nextCopy < copies.size()) {
             constexpr UINT budget = 8 * 1024 * 1024;
-            const UINT end = (std::min)(used, transferred + budget);
-            const D3D11_BOX range{transferred, 0, 0, end, 1, 1};
-            ctx->CopySubresourceRegion(staging.Get(), 0, transferred, 0, 0, local.Get(), 0, &range);
+            const UINT end = local ? (std::min)(used, transferred + budget) : used;
+            // Complete a mesh crossing the boundary once. Its tail stays
+            // in the local buffer until the following staging transfer.
+            while (nextCopy < copies.size() && copies[nextCopy].destination.offset < end) {
+                auto& copy = copies[nextCopy++];
+                const D3D11_BOX box{copy.first, 0, 0, copy.first + copy.destination.size, 1, 1};
+                ctx->CopySubresourceRegion(local ? local.Get() : staging.Get(), 0,
+                    copy.destination.offset, 0, 0, copy.source.Get(), 0, &box);
+                copy.source.Reset();
+            }
+            if (local) {
+                const D3D11_BOX range{transferred, 0, 0, end, 1, 1};
+                ctx->CopySubresourceRegion(staging.Get(), 0, transferred, 0, 0, local.Get(), 0, &range);
+            }
             transferred = end;
             return S_FALSE;
         }

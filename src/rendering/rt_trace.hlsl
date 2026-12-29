@@ -26,16 +26,17 @@ static const float pi = 3.14159265359;
 
 // Reconstruct the opacity at the ray hit, not just at the nearest cell.
 // Keep clear holes clear and never borrow a distant background's opacity.
-float subcellCoverage(int2 texel, float3 center)
+float subcellCoverage(int2 texel, float4 center, float3 shadowAxis)
 {
     float4 p = casterGrid.Load(int3(texel>>2,0));
-    float gap = abs(dot(p.xyz-center,towardSun));
+    float gap = abs(dot(p.xyz-center.xyz,shadowAxis));
+    if (p.w>=3 && center.w>=3) return 1-smoothstep(.7,1.0,gap);
     uint bit = (texel.x&3)+4*(texel.y&3);
     uint2 bytes = uint2(casterGrid.Load(int3((texel>>2)+int2(0,256),0)).xy);
     return (((bytes.x|(bytes.y<<8))>>bit)&1)*(1-smoothstep(0.2,0.6,gap));
 }
 
-float gridCoverage(uint primitive, float2 bary)
+float gridCoverage(uint primitive, float2 bary, float3 shadowAxis)
 {
     uint index = primitive/2;
     int2 cell = int2(index%256,index/256);
@@ -46,10 +47,21 @@ float gridCoverage(uint primitive, float2 bary)
     float2 pos = 4*(cell+uv)-0.5;
     int2 t = int2(floor(pos));
     float2 f = frac(pos);
-    float a = subcellCoverage(t,p.xyz);
-    float b = subcellCoverage(t+int2(1,0),p.xyz);
-    float c = subcellCoverage(t+int2(0,1),p.xyz);
-    float d = subcellCoverage(t+1,p.xyz);
+    // Inside one 4x4 cell all four depth gaps are zero. Decode the
+    // bilinear footprint from one packed mask instead of eight loads.
+    int2 local = t - 4*cell;
+    [branch] if (all(local >= 0) && all(local < 3))
+    {
+        if (p.w>=3) return 1;
+        uint2 bytes = uint2(casterGrid.Load(int3(cell+int2(0,256),0)).xy);
+        uint bits = (bytes.x | (bytes.y<<8)) >> (local.x + 4*local.y);
+        float4 taps = float4(bits&1, (bits>>1)&1, (bits>>4)&1, (bits>>5)&1);
+        return lerp(lerp(taps.x,taps.y,f.x),lerp(taps.z,taps.w,f.x),f.y);
+    }
+    float a = subcellCoverage(t,p,shadowAxis);
+    float b = subcellCoverage(t+int2(1,0),p,shadowAxis);
+    float c = subcellCoverage(t+int2(0,1),p,shadowAxis);
+    float d = subcellCoverage(t+1,p,shadowAxis);
     return lerp(lerp(a,b,f.x),lerp(c,d,f.x),f.y);
 }
 
@@ -115,19 +127,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         while (query.Proceed()) {}
         bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
         float distance = hit ? query.CommittedRayT() : radius + 1;
-        if (aoRadius > 0 && distance <= aoRadius)
-            ++blocked;
-        else if (cachedAO && aoRadius > 0)
-        {
-            // Only fill missing contacts. Never index the current radiance
-            // buffer with a primitive from another capture.
-            RayDesc contact = ray;
-            contact.TMax = min(aoRadius, 1.5);
-            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> prior;
-            prior.TraceRayInline(scene, RAY_FLAG_NONE, 13 ^ viewMask, contact);
-            while (prior.Proceed()) {}
-            if (prior.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ++blocked;
-        }
+        // Finish reading the closest hit before starting a second traversal.
         if (hit && giRadius > 0 && distance <= giRadius)
         {
             uint base = query.CommittedInstanceID();
@@ -142,6 +142,19 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
                     radianceSum += max(outgoing, 0.0);
             }
         }
+        if (aoRadius > 0 && distance <= aoRadius)
+            ++blocked;
+        else if (cachedAO && aoRadius > 0)
+        {
+            // Only fill missing contacts. Never index the current radiance
+            // buffer with a primitive from another capture.
+            RayDesc contact = ray;
+            contact.TMax = min(aoRadius, 1.5);
+            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> prior;
+            prior.TraceRayInline(scene, RAY_FLAG_NONE, 13 ^ viewMask, contact);
+            while (prior.Proceed()) {}
+            if (prior.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ++blocked;
+        }
     }
 
     // Cosine-weighted sampling cancels cos(theta) / PDF to pi. Misses contribute zero.
@@ -149,7 +162,21 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
 
     // A light-locked disc avoids screen-space sample rotation crawling
     // across a moving silhouette. No temporal shadow history to trail it.
-    float facing = dot(normal, towardSun);
+    // A cascade stores only the front surface. Tracing its depth steps
+    // from another angle stretches the silhouette and exposes gaps.
+    // Use its projection for shadows, but keep the tiled light ID below.
+    float3 shadowAxis = towardSun;
+    if (pad == 2 && (sunSources & 2)) {
+        float4 horizontal = casterGrid[uint2(254,255)];
+        float4 vertical = casterGrid[uint2(255,255)];
+        float3 axis = cross(horizontal.xyz,vertical.xyz);
+        if (horizontal.w == -1 && vertical.w == -2 && dot(axis,axis)>1e-16) {
+            axis = normalize(axis);
+            float alignment = dot(axis,towardSun);
+            if (abs(alignment) > .5) shadowAxis = alignment < 0 ? -axis : axis;
+        }
+    }
+    float facing = dot(normal, shadowAxis);
     float visibility = 1;
     // A skipped ray is not evidence of an unshadowed receiver. Distance
     // blending happens once, against CHSS, at full resolution.
@@ -159,9 +186,9 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         return;
     }
     {
-        float3 up = abs(towardSun.z) < .99 ? float3(0,0,1) : float3(1,0,0);
-        float3 u = normalize(cross(up,towardSun));
-        float3 v = cross(towardSun,u);
+        float3 up = abs(shadowAxis.z) < .99 ? float3(0,0,1) : float3(1,0,0);
+        float3 u = normalize(cross(up,shadowAxis));
+        float3 v = cross(shadowAxis,u);
         // Offset along the ray rather than translating thin shadows sideways.
         ray.Origin = position.xyz;
         ray.TMin = 0.015 + max(bias, 0.015) / facing;
@@ -169,7 +196,7 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
         [unroll] for (int j=0; j<4; ++j)
         {
             float3 delta = (j < 2 ? u : v) * (0.707107 * sunRadius);
-            ray.Direction = normalize(towardSun + ((j & 1) ? delta : -delta));
+            ray.Direction = normalize(shadowAxis + ((j & 1) ? delta : -delta));
             RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> shadow;
             // Keep live cutouts separate during a rigid-scene transition:
             // a new opaque hit must not clip traversal of a moving caster.
@@ -190,7 +217,9 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
                     uint prim = shadow.CandidatePrimitiveIndex();
                     if (pad==2 && prim<131072) {
                         if (!(sunSources&2)) continue;
-                        a *= gridCoverage(prim,shadow.CandidateTriangleBarycentrics());
+                        // Coverage can only attenuate this candidate.
+                        if (a <= occlusion) continue;
+                        a *= gridCoverage(prim,shadow.CandidateTriangleBarycentrics(),shadowAxis);
                     } else {
                         if (!(sunSources&4)) continue;
                         // Camera depth cannot certify a distant blocker: it can
@@ -207,12 +236,12 @@ void main(uint3 dispatchID : SV_DispatchThreadID)
                 RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> current, old;
                 current.TraceRayInline(scene,RAY_FLAG_NONE,13,ray);
                 while (current.Proceed()) {}
+                float a = current.CommittedStatus()==COMMITTED_TRIANGLE_HIT ?
+                    1-smoothstep(8,12,current.CommittedRayT()) : 0;
                 RayDesc prior = ray;
                 prior.Origin += previousOffset;
                 old.TraceRayInline(previousScene,RAY_FLAG_NONE,13,prior);
                 while (old.Proceed()) {}
-                float a = current.CommittedStatus()==COMMITTED_TRIANGLE_HIT ?
-                    1-smoothstep(8,12,current.CommittedRayT()) : 0;
                 float b = old.CommittedStatus()==COMMITTED_TRIANGLE_HIT ?
                     1-smoothstep(8,12,old.CommittedRayT()) : 0;
                 occlusion = lerp(max(occlusion,a),max(occlusion,b),previousWeight);

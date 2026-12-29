@@ -66,7 +66,18 @@ void main(uint i : SV_DispatchThreadID) {
         float4 horizontal = casters[uint2(254,255)];
         float4 vertical = casters[uint2(255,255)];
         float3 u = horizontal.xyz, v = vertical.xyz;
-        if (horizontal.w != -1 || vertical.w != -2) {
+        if (horizontal.w == -1 && vertical.w == -2) {
+            float2 residual = casters[uint2(j % 256, j / 256 + 256)].zw;
+            p.xyz += u*residual.x + v*residual.y;
+            // Cover the remaining sub-millimetre axis and world-space
+            // rounding at shared edges, without filling foliage cutouts.
+            // The sun disc samples rays up to .00425 radians off-axis.
+            // Close the projected step between solid neighbours only;
+            // never expand a partially covered leaf into its cutout.
+            float pad = p.w == 4 ? .0016 : 0;
+            u *= 1.005 + pad * rsqrt(max(dot(u,u),1e-12));
+            v *= 1.005 + pad * rsqrt(max(dot(v,v),1e-12));
+        } else {
             float3 n = normalize(sun);
             float3 axis = abs(n.z) < 0.99 ? float3(0,0,1) : float3(0,1,0);
             u = normalize(cross(axis,n));

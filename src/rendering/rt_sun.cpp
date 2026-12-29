@@ -109,18 +109,26 @@ namespace {
                 // A miss in the partial scene cannot clear a canopy or roof.
                 // Only move a raster edge if rays found displaced shadow
                 // on a nearby, coplanar, otherwise sunlit receiver.
-                [branch] if (traced > native) {
+                [branch] if (traced > native && blend > 0) {
                     float support = 0;
-                    [unroll] for (int v=-2;v<=2;++v)
-                    [unroll] for (int u=-2;u<=2;++u) {
-                        int tap = base+8*v+u;
-                        float2 d = 2*int2(u,v)-(p&1);
-                        float z = samples[tap].y;
-                        float plane = abs(z*(w+dot(gradient,d))-1);
-                        float match = (1-smoothstep(.002,.008,plane)) *
-                                      (1-smoothstep(.02,.05,abs(z*w-1))) *
-                                      smoothstep(.70,.95,dot(n,normals[tap]));
-                        support = max(support, displaced[tap]*match*(1-smoothstep(9,25,dot(d,d))));
+                    // Test the cheap coverage bound first. Most tiles have
+                    // no displaced shadow, so avoid 25 plane/normal tests.
+                    float bound = 0;
+                    [unroll] for (int y=-2;y<=2;++y)
+                    [unroll] for (int x=-2;x<=2;++x)
+                        bound = max(bound, displaced[base+8*y+x]);
+                    [branch] if (bound > 0) {
+                        [unroll] for (int v=-2;v<=2;++v)
+                        [unroll] for (int u=-2;u<=2;++u) {
+                            int tap = base+8*v+u;
+                            float2 d = 2*int2(u,v)-(p&1);
+                            float z = samples[tap].y;
+                            float plane = abs(z*(w+dot(gradient,d))-1);
+                            float match = (1-smoothstep(.002,.008,plane)) *
+                                          (1-smoothstep(.02,.05,abs(z*w-1))) *
+                                          smoothstep(.70,.95,dot(n,normals[tap]));
+                            support = max(support, displaced[tap]*match*(1-smoothstep(9,25,dot(d,d))));
+                        }
                     }
                     blend *= support;
                 }

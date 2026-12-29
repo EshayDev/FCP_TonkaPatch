@@ -35,7 +35,10 @@ namespace rt_scene {
             TerrainLayout terrain;
         };
         using Key = std::tuple<ID3D11Buffer *, UINT, UINT>;
-        std::map<Key, std::pair<Buffer, Slice>> meshes;
+        std::map<Key, Slice> meshes;
+        struct MeshCopy { Buffer source; UINT first; Slice destination; };
+        std::vector<MeshCopy> copies;
+        size_t nextCopy{};
         std::vector<Record> records;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext1> extended;
         Buffer staging, local;
