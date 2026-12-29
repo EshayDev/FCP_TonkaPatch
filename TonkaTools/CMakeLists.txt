@@ -25,7 +25,6 @@ add_custom_target(stage_ini ALL
     DEPENDS FCP_TonkaTools VERBATIM)
 install(FILES "$<TARGET_FILE:FCP_TonkaTools>" FCP_TonkaTools.ini DESTINATION bin)
 install(FILES tools/import_a3.py tools/a3_scripts.py tools/a3_oasis.py tools/a3_assets.py DESTINATION tools)
-install(FILES README.md DESTINATION .)
 
 include(CTest)
 if(BUILD_TESTING)

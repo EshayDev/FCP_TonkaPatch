@@ -5,7 +5,7 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 
 project(FCP_TonkaPatch
     LANGUAGES CXX RC
-    VERSION 0.3.0
+    VERSION 0.4.0
 )
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -95,5 +95,4 @@ add_custom_target(copy_config
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/${config}"
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>/${config}")
 add_dependencies(${PROJECT_NAME} copy_config)
-install(FILES "$<TARGET_FILE:${PROJECT_NAME}>" "${config}" LICENSE DESTINATION .)
-install(DIRECTORY licenses DESTINATION .)
+install(FILES "$<TARGET_FILE:${PROJECT_NAME}>" "${config}" DESTINATION .)
