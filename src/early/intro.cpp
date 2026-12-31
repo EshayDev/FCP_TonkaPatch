@@ -9,6 +9,7 @@
 #include <safetyhook/inline_hook.hpp>
 #include <safetyhook/mid_hook.hpp>
 
+#include "game/addresses.hpp"
 #include "logger.hpp"
 
 namespace {
@@ -17,6 +18,7 @@ namespace {
     using OnAutosaveComplete = void (*)(uintptr_t);
     OnAutosaveComplete autosaveComplete;
     bool skipWarning, skipAutosave;
+    uintptr_t mainResume, languageResume;
 
     // MainMenuRootLoaded normally opens the epilepsy page. Its completion
     // starts the logo and sets state 0. Enter that state without either page
@@ -27,63 +29,46 @@ namespace {
     }
 
     void skip_autosave_page(safetyhook::Context &ctx, uintptr_t resume) {
-        const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         // AutoSaveWarningComplete sets the completion flag and state 4.
         autosaveComplete(ctx.rcx);
-        ctx.rip = base + resume;
+        ctx.rip = resume;
         log::get()->info("SkipIntro: bypassed autosave notice");
     }
 
     void complete_autosave(safetyhook::Context &ctx) {
         // Skip both the page call and the caller's write of state 1.
-        skip_autosave_page(ctx, 0x4E44C84);
+        skip_autosave_page(ctx, mainResume);
     }
 
     void after_language(safetyhook::Context &ctx) {
         // First launch still needs the language choice to be committed.
-        skip_autosave_page(ctx, 0x4E43EE9);
-    }
-
-    template<size_t N>
-    bool matches(const BYTE *site, const BYTE (&bytes)[N]) {
-        MEMORY_BASIC_INFORMATION region {};
-        return VirtualQuery(site, &region, sizeof(region)) && region.State == MEM_COMMIT &&
-               !(region.Protect & PAGE_GUARD) &&
-               (region.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) &&
-               !std::memcmp(site, bytes, N);
+        skip_autosave_page(ctx, languageResume);
     }
 
     DWORD WINAPI wait_for_warning(LPVOID) {
-        auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
-        constexpr BYTE root[] {0xe9,0xab,0xee,0xff,0xff};
-        constexpr BYTE page[] {0x49,0x89,0xe3,0x55,0x41,0x54,0x49,0x8d,0x6b,0xa1,0x48,0x81,0xec,0xb8,0,0,0};
-        constexpr BYTE end[] {0xc7,0x87,0xa0,0,0,0,0,0,0,0,0x48,0x83,0xc4,0x70,0x5f,0xc3};
-        constexpr BYTE done[] {0xc6,0x41,0x58,1,0xc7,0x81,0xa0,0,0,0,4,0,0,0,0xc3};
-        constexpr BYTE show[] {0xe8,0xe6,0xeb,0xff,0xff,0xc7,0x83,0xa0,0,0,0,1,0,0,0,0x48,0x83,0xc4,0x20,0x5b,0xc3};
-        constexpr BYTE language[] {0xe8,0x77,0xf9,0xff,0xff,0x48,0x83,0xc4,0x20,0x5b};
-        bool warning = skipWarning, autosave = skipAutosave;
-        for (int i = 0; i < 2000 && (warning || autosave); ++i) {
-            if (warning && matches(base + 0x4E44CD0, root) && matches(base + 0x4E43B80, page) &&
-                matches(base + 0x4DE333E, end)) {
-                auto hook = safetyhook::InlineHook::create(base + 0x4E43B80,
-                    reinterpret_cast<void *>(&skip_warning_page));
+        if (skipWarning) {
+            if (auto *page = game::warning_page()) {
+                auto hook = safetyhook::InlineHook::create(page, reinterpret_cast<void *>(&skip_warning_page));
                 if (hook)
                     warningPage = std::move(*hook);
-                warning = false;
             }
-            if (autosave && matches(base + 0x4DE3290, done) && matches(base + 0x4E44C75, show) &&
-                matches(base + 0x4E43EE4, language)) {
-                autosaveComplete = reinterpret_cast<OnAutosaveComplete>(base + 0x4DE3290);
-                auto main = safetyhook::MidHook::create(base + 0x4E44C75, complete_autosave);
-                auto firstRun = safetyhook::MidHook::create(base + 0x4E43EE4, after_language);
+        }
+        if (skipAutosave) {
+            auto *done = game::wait(game::autosave_done);
+            auto *show = game::wait(game::autosave_show);
+            auto *language = game::wait(game::language);
+            auto *target = show ? game::relative(show + 5) : nullptr;
+            if (done && language && target && game::relative(language + 5) == target) {
+                autosaveComplete = reinterpret_cast<OnAutosaveComplete>(done);
+                mainResume = reinterpret_cast<uintptr_t>(show + 15);
+                languageResume = reinterpret_cast<uintptr_t>(language + 5);
+                auto main = safetyhook::MidHook::create(show, complete_autosave);
+                auto firstRun = safetyhook::MidHook::create(language, after_language);
                 if (main && firstRun) {
                     autosavePage = std::move(*main);
                     languageDone = std::move(*firstRun);
                 }
-                autosave = false;
             }
-            if (warning || autosave)
-                Sleep(5);
         }
         log::get()->info("SkipIntro: page hooks installed: epilepsy={}, autosave={}",
                          warningPage.enabled(), autosavePage.enabled());

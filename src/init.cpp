@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include "config/settings.hpp"
+#include "game/addresses.hpp"
 #include "rendering/lighting.hpp"
 #include "early/intro.hpp"
 #include "early/launch.hpp"
@@ -66,11 +67,12 @@ void init::install() {
     logger->info("System Detection: {}, Intro Skip: {}, Job Threads: {} (0 = native)",
                  settings.systemDetection, settings.skipIntro, settings.jobThreads);
 
-    // These early startup paths have only been inspected on this Primal build.
-    if (nt->FileHeader.TimeDateStamp != 0x57D93BD3 || nt->OptionalHeader.SizeOfImage != 0xA333000) {
+    const auto build = game::build();
+    if (build == game::Build::unknown) {
         logger->warn("Unrecognized FCPrimal.exe build. Keeping original startup behaviour.");
         return;
     }
+    logger->info("FCPrimal.exe build: {}", build == game::Build::plus ? "Ubisoft+" : "Steam / Ubisoft Connect");
     if (settings.systemDetection)
         early::install_system_detection();
     if (settings.jobThreads)

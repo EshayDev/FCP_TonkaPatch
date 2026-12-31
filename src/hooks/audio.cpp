@@ -1,10 +1,10 @@
 #include "hooks/audio.hpp"
 
 #include <Windows.h>
-#include <cstring>
 #include <safetyhook/mid_hook.hpp>
 #include <utility>
 
+#include "game/addresses.hpp"
 #include "logger.hpp"
 
 namespace {
@@ -24,11 +24,11 @@ namespace {
             finishReset(ctx);
     }
 
-    bool install(unsigned char *base) {
-        auto transition = safetyhook::MidHook::create(base + 0x3f37b01, finishTransition);
+    bool install(BYTE *first, BYTE *second) {
+        auto transition = safetyhook::MidHook::create(first, finishTransition);
         if (!transition)
             return false;
-        auto reset = safetyhook::MidHook::create(base + 0x3f37965, finishReset);
+        auto reset = safetyhook::MidHook::create(second, finishReset);
         if (!reset)
             return false;
         transitionHook = std::move(*transition);
@@ -36,36 +36,18 @@ namespace {
         return true;
     }
 
-    bool ready(const unsigned char *base) {
-        // COMISS xmm0, [0.1f] / JBE skipWrite / MOV eax, [rsp + target]
-        constexpr unsigned char transition[] = {
-            0x0f, 0x2f, 0x05, 0x3c, 0x71, 0xb3, 0xfe, 0x76, 0xcc, 0x8b, 0x44, 0x24, 0x50};
-        constexpr unsigned char reset[] = {
-            0x0f, 0x2f, 0x05, 0xd8, 0x72, 0xb3, 0xfe, 0x76, 0xdb, 0x8b, 0x44, 0x24, 0x48};
-        unsigned char bytes[sizeof(transition)];
-        static_assert(sizeof(reset) == sizeof(transition));
-        return ReadProcessMemory(GetCurrentProcess(), base + 0x3f37b01, bytes, sizeof(bytes), nullptr) &&
-               !std::memcmp(bytes, transition, sizeof(transition)) &&
-               ReadProcessMemory(GetCurrentProcess(), base + 0x3f37965, bytes, sizeof(bytes), nullptr) &&
-               !std::memcmp(bytes, reset, sizeof(reset));
-    }
-
-    // init::install checks the executable build, but its code can still be
-    // encrypted when the ASI loads. Wait for both paths before installing.
     DWORD WINAPI waitAndInstall(LPVOID) {
-        auto *base = reinterpret_cast<unsigned char *>(GetModuleHandleW(nullptr));
-        for (int attempt = 0; attempt < 2000; ++attempt) {
-            if (ready(base)) {
-                Sleep(50);
-                if (ready(base)) {
-                    if (install(base))
-                        log::get()->info("Audio: enabled muffled sound fix");
-                    else
-                        log::get()->warn("Audio: failed to hook obstruction updates");
-                    return 0;
-                }
+        auto *first = game::wait(game::transition);
+        auto *second = game::wait(game::reset);
+        if (first && second) {
+            Sleep(50);
+            if (game::find(game::transition) == first && game::find(game::reset) == second) {
+                if (install(first, second))
+                    log::get()->info("Audio: enabled muffled sound fix");
+                else
+                    log::get()->warn("Audio: failed to hook obstruction updates");
+                return 0;
             }
-            Sleep(5);
         }
         log::get()->warn("Audio: obstruction update signatures not found");
         return 0;

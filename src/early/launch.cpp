@@ -11,6 +11,7 @@
 #include <intrin.h>
 
 #include "early/api_hook.hpp"
+#include "game/addresses.hpp"
 #include "logger.hpp"
 
 namespace {
@@ -65,13 +66,10 @@ namespace {
         return true;
     }
 
-    // These import RVAs are specific to the executable checked in init.cpp.
     // Require a resolved, unmodified slot. Leave other modules' imports alone.
-    bool replace_import(DWORD rva, const void *expected, void *replacement) {
-        if (!expected || rva > imageSize - sizeof(void *))
-            return false;
-        auto **slot = reinterpret_cast<void **>(imageBase + rva);
-        if (*slot != expected)
+    bool replace_import(const char *name, const void *expected, void *replacement) {
+        auto **slot = game::import_slot(name);
+        if (!slot || !expected || *slot != expected)
             return false;
         DWORD old;
         if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old))
@@ -83,9 +81,9 @@ namespace {
     }
 
     DWORD_PTR assign_worker(HANDLE thread, DWORD_PTR mask, std::uintptr_t caller) {
-        // Primal also walks every CPU with a single thread at +0x3A45025.
-        // Only change the distinct worker assignments observed in the v0.3 log.
-        if (caller != 0x5E90217 || !std::has_single_bit(mask))
+        // The first affinity call runs after unpacking. Exclude the CPU probe.
+        static const auto worker = reinterpret_cast<uintptr_t>(game::find(game::worker));
+        if (!worker || caller != worker || !std::has_single_bit(mask))
             return originalAffinity(thread, mask);
         const auto slot = static_cast<unsigned>(std::countr_zero(mask));
         if (slot >= workerCount)
@@ -104,7 +102,7 @@ namespace {
     }
 
     DWORD_PTR WINAPI worker_affinity(HANDLE thread, DWORD_PTR mask) {
-        return assign_worker(thread, mask, reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - imageBase);
+        return assign_worker(thread, mask, reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
     }
 
     LPWSTR WINAPI game_command_line() {
@@ -162,7 +160,7 @@ void early::install_launch(unsigned workers, bool separateCores) {
         narrowArguments = std::string(*acmdln) + " -threadcount=" + std::to_string(workers);
         narrowLine = narrowArguments.data();
         if (narrowArguments.size() < 32767)
-            redirected = replace_import(0x68E0F28, acmdln, &narrowLine);
+            redirected = replace_import("_acmdln", acmdln, &narrowLine);
     }
     const bool wide = detail::arm(commandLine, "GetCommandLineW",
                                   reinterpret_cast<void *>(&game_command_line));
@@ -172,7 +170,7 @@ void early::install_launch(unsigned workers, bool separateCores) {
         workerCount = workers;
         const bool mapped = separateCores && select_cores(workers);
         originalAffinity = &SetThreadAffinityMask;
-        const bool observed = replace_import(0x68E0228, reinterpret_cast<void *>(originalAffinity),
+        const bool observed = replace_import("SetThreadAffinityMask", reinterpret_cast<void *>(originalAffinity),
                                              reinterpret_cast<void *>(&worker_affinity));
         log::get()->info("JobThreads: affinity hook: {}, separate physical cores: {}",
                          observed, observed && mapped);

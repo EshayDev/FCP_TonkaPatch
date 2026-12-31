@@ -3,35 +3,49 @@
 #include <Windows.h>
 #include <cstring>
 
+#include "game/addresses.hpp"
 #include "logger.hpp"
 
 namespace {
     struct Variable {
-        DWORD objectRva, nameRva;
+        game::Site read;
+        size_t length;
         const char *name;
         LONG desired;
     };
 
     // Only change the pause policy, not the focus state shared with input and DXGI.
-    Variable focus {0x3276ae8, 0x2c2eed8, "debug_EnablePauseOnUnfocus", 0};
-    // The shared post-effect check at +3D9077A reads this before testing
-    // the gameplay and cinematic flags. No GamerProfile.xml edits needed.
-    Variable depthOfField {0x3216860, 0x2ac6708, "gfx_disableDepthOfField", 1};
+    Variable focus {game::focus, 6, "debug_EnablePauseOnUnfocus", 0};
+    // The shared post-effect check runs before the gameplay and cinematic flags.
+    Variable depthOfField {game::dof, 7, "gfx_disableDepthOfField", 1};
 
     DWORD WINAPI applyVariable(LPVOID parameter) {
         const auto &spec = *static_cast<const Variable *>(parameter);
-        auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
-        auto *variable = base + spec.objectRva;
+        auto *variable = game::variable(spec.read, spec.length);
+        auto *load = game::wait(game::variable_table);
+        auto *table = load ? game::relative(load + 7, sizeof(void *)) : nullptr;
+        if (!variable || !table) {
+            log::get()->warn("{}: writable variable={}, vtable={}", spec.name,
+                             variable != nullptr, table != nullptr);
+            return 0;
+        }
         auto *value = reinterpret_cast<volatile LONG *>(variable + 0x28);
-        const BYTE *identity[] = {base + 0x2a69860, base + spec.nameRva};
+        const auto identified = [&] {
+            const BYTE *identity[2];
+            std::memcpy(identity, variable, sizeof identity);
+            char name[64];
+            const auto size = std::strlen(spec.name) + 1;
+            return identity[0] == table && size <= sizeof name &&
+                   ReadProcessMemory(GetCurrentProcess(), identity[1], name, size, nullptr) &&
+                   !std::memcmp(name, spec.name, size);
+        };
 
         // The constructor stores the vtable just before writing the default.
         // Wait for a stable identity so our change isn't immediately reset.
         for (int attempt = 0; attempt < 2000; ++attempt) {
-            if (std::memcmp(variable, identity, sizeof(identity)) == 0) {
+            if (identified()) {
                 Sleep(50);
-                if (std::memcmp(variable, identity, sizeof(identity)) != 0 ||
-                    std::memcmp(identity[1], spec.name, std::strlen(spec.name) + 1) != 0)
+                if (!identified())
                     break;
 
                 const LONG previous = InterlockedCompareExchange(value, spec.desired, 1 - spec.desired);

@@ -1,5 +1,6 @@
 #include "hooks/hardware_cursor.hpp"
 #include "hooks/cursor_image.hpp"
+#include "game/addresses.hpp"
 #include "logger.hpp"
 
 #include <CommCtrl.h>
@@ -230,55 +231,37 @@ namespace {
     }
 
     struct Site {
-        unsigned rva;
-        unsigned char bytes[14];
+        game::Site pattern;
         safetyhook::MidHookFn callback;
     };
     // Attach last: no Fire callback can suppress a clip until the window is ready.
     constexpr Site sites[] = {
-        {0x54b058b, {0x44,0x0f,0xb6,0xc2,0x48,0x8d,0x54,0x24,0x20,0xe8,0xd7,0x6f,0xd3,0xfe}, visibility},
-        {0x54ab375, {0x48,0x8b,0x4b,0x10,0x48,0x8d,0x54,0x24,0x20,0xe8,0xed,0xc1,0xd3,0xfe}, clipReady},
-        {0x54ab282, {0x89,0x51,0x1c,0x85,0xd2,0x74,0x46,0xff,0xca,0x74,0x25,0xff,0xca,0x75}, animation},
-        {0x54b5ada, {0x48,0x83,0x79,0x08,0x00,0x48,0x8d,0x05,0x0a,0x82,0x7d,0xfd,0x48,0x89}, detachClip},
-        {0x3a3bc04, {0x48,0x8d,0x15,0x55,0x01,0x02,0xff,0x48,0x89,0xd9,0xff,0x15,0xfc,0x54}, attach},
+        {game::visibility, visibility}, {game::clip, clipReady}, {game::animation, animation},
+        {game::detach, detachClip}, {game::attach, attach},
     };
     using Hooks = std::array<safetyhook::MidHook, std::size(sites)>;
     Hooks hooksInstalled;
 
-    bool matches(const BYTE *address, const Site &site) {
-        MEMORY_BASIC_INFORMATION region {};
-        constexpr DWORD executable = PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        return VirtualQuery(address, &region, sizeof(region)) && region.State == MEM_COMMIT &&
-               !(region.Protect & PAGE_GUARD) && (region.Protect & executable) &&
-               std::memcmp(address, site.bytes, sizeof(site.bytes)) == 0;
-    }
-
     DWORD WINAPI waitForFire(LPVOID) {
-        // init::install checks the PE identity. Wait for the game to unpack all five sites.
-        auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
-        for (int attempt = 0; attempt < 2000; ++attempt) {
-            const auto *missing = std::find_if(std::begin(sites), std::end(sites),
-                [base](const Site &site) { return !matches(base + site.rva, site); });
-            if (missing != std::end(sites)) {
-                if (attempt == 1999)
-                    log::get()->warn("HardwareCursor: signature missing at {:#x}", missing->rva);
-                Sleep(5);
-                continue;
+        std::array<BYTE *, std::size(sites)> addresses {};
+        for (size_t i = 0; i < addresses.size(); ++i) {
+            addresses[i] = game::wait(sites[i].pattern);
+            if (!addresses[i]) {
+                log::get()->warn("HardwareCursor: signature {} unavailable", i);
+                return 0;
             }
-            Hooks pending;
-            for (size_t i = 0; i < pending.size(); ++i) {
-                const auto &site = sites[i];
-                auto hook = safetyhook::MidHook::create(base + site.rva, site.callback);
-                if (!hook) {
-                    log::get()->warn("HardwareCursor: hook failed at {:#x}", site.rva);
-                    return 0;
-                }
-                pending[i] = std::move(*hook);
-            }
-            hooksInstalled = std::move(pending);
-            log::get()->info("HardwareCursor: hooked Fire UI");
-            return 0;
         }
+        Hooks pending;
+        for (size_t i = 0; i < pending.size(); ++i) {
+            auto hook = safetyhook::MidHook::create(addresses[i], sites[i].callback);
+            if (!hook) {
+                log::get()->warn("HardwareCursor: hook {} failed", i);
+                return 0;
+            }
+            pending[i] = std::move(*hook);
+        }
+        hooksInstalled = std::move(pending);
+        log::get()->info("HardwareCursor: hooked Fire UI");
         return 0;
     }
 } // namespace

@@ -5,9 +5,8 @@
 
 // In-process replacement for Ubisoft's systemdetection64.dll ("Gear::SystemDetection").
 //
-// Adapted from FC4_TonkaPatch. Primal's matching detector returns singleton pointers
-// at RVAs 2CD70 and 2CD60. Its hardware and score vtables are at 66348 and
-// 66430. GetScore (36E50) reads the two float arrays and calls Compute lazily.
+// Adapted from FC4_TonkaPatch. Primal's matching detector returns hardware and
+// score singletons. GetScore reads two float arrays and calls Compute lazily.
 //
 // The classes are laid out by hand (vtable pointer plus fields at fixed
 // offsets) rather than with C++ virtuals. Only the public prefixes are
@@ -116,7 +115,7 @@ namespace sysdetect {
         std::uint32_t output_count;
         GearOutput    outputs[max_outputs];
         char          name[128];
-        alignas(8) std::byte caps_storage[0x130]; // detector copy size at RVA 44054
+        alignas(8) std::byte caps_storage[0x130]; // Size copied by the detector.
     };
     static_assert(offsetof(GearDisplayAdapter, current_mode) == 0x28);
     static_assert(offsetof(GearDisplayAdapter, memory_bytes) == 0x40);

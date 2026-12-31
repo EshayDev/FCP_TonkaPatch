@@ -1,4 +1,5 @@
 #include "hooks/impulse_triggers.hpp"
+#include "game/addresses.hpp"
 #include "logger.hpp"
 #include <Windows.h>
 #include <algorithm>
@@ -115,8 +116,8 @@ namespace {
         }
     }
 
-    // The PC mixer reduces four authored tracks. 45D4F0C stores the grip
-    // pair, then 45D4F81 sends the remaining clamped curves to a no-op.
+    // The PC mixer stores the grip pair, then sends the remaining two
+    // clamped curves to a no-op.
     // Hook only that caller, not the stub shared by unrelated features.
     void receive(safetyhook::Context &ctx) {
         const float left = ctx.xmm2.f32[0], right = ctx.xmm3.f32[0];
@@ -167,24 +168,11 @@ namespace {
     }
 
     DWORD WINAPI install(void *) {
-        auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
-        auto *pair = base + 0x45d4f81;
-        auto *end = base + 0x45cba98;
-        auto *grip = base + 0x3aeea8c;
-        auto *reset = base + 0x3ae77d0;
-        const auto matches = [](BYTE *site, const BYTE (&expected)[9]) {
-            BYTE bytes[9];
-            return ReadProcessMemory(GetCurrentProcess(), site, bytes, sizeof bytes, nullptr)
-                && !std::memcmp(bytes, expected, sizeof bytes);
-        };
-        for (int i = 0; i < 2000; ++i) {
-            if (!matches(pair, {0xe8,0x6a,0xe3,0x26,0x01,0x0f,0x28,0xb4,0x24}) ||
-                !matches(end, {0xe8,0x53,0x78,0x27,0x01,0x48,0x8b,0x5c,0x24}) ||
-                !matches(grip, {0x44,0x0f,0xb7,0xc8,0xe8,0x1b,0x6a,0xff,0xff}) ||
-                !matches(reset, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24})) {
-                Sleep(5);
-                continue;
-            }
+        auto *pair = game::wait(game::pair);
+        auto *end = game::wait(game::stop);
+        auto *grip = game::wait(game::grip);
+        auto *reset = game::wait(game::clear);
+        if (pair && end && grip && reset) {
             resume = reinterpret_cast<uintptr_t>(grip + 9);
             auto a = safetyhook::MidHook::create(pair, receive);
             auto b = safetyhook::MidHook::create(reset, clear);
@@ -194,13 +182,14 @@ namespace {
                 triggers = {};
                 ReleaseSRWLockExclusive(&lock);
             });
-            if (!a || !b || !c || !d) break;
-            resetEffect = std::move(*d);
-            capture = std::move(*a);
-            stop = std::move(*b);
-            output = std::move(*c);
-            log::get(channel)->info("Listening for native trigger effects");
-            return worker(nullptr);
+            if (a && b && c && d) {
+                resetEffect = std::move(*d);
+                capture = std::move(*a);
+                stop = std::move(*b);
+                output = std::move(*c);
+                log::get(channel)->info("Listening for native trigger effects");
+                return worker(nullptr);
+            }
         }
         log::get(channel)->warn("Trigger hooks unavailable. Keeping XInput.");
         return 0;

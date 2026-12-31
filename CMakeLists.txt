@@ -96,3 +96,5 @@ add_custom_target(copy_config
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>/${config}")
 add_dependencies(${PROJECT_NAME} copy_config)
 install(FILES "$<TARGET_FILE:${PROJECT_NAME}>" "${config}" DESTINATION .)
+
+include(cmake/deps/loader.cmake)

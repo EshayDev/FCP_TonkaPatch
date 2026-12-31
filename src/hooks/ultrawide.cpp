@@ -6,6 +6,7 @@
 #include <safetyhook/mid_hook.hpp>
 #include <utility>
 
+#include "game/addresses.hpp"
 #include "logger.hpp"
 
 namespace {
@@ -26,18 +27,16 @@ namespace {
         return *reinterpret_cast<const float *>(address);
     }
 
-    // 4BA0C65/95 set ironsight slots 1/4, 4B73D55/79 set 2/5 for
-    // alternate zoom. 4A27D60 maps these to paired world/near tracks.
-    // 45D40A0 blends each track with its +14 weight, including release.
+    // Ironsight slots 1/4 and alternate zoom slots 2/5 map to paired
+    // world/near tracks. Each uses its +14 blend weight, including release.
     bool weapon_zoom(uintptr_t pawnFov) {
         return camera_float(pawnFov + 0x34) == 0.0f &&
                ((camera_float(pawnFov + 0x94) > 0.0f && camera_float(pawnFov + 0xc4) > 0.0f) ||
                 (camera_float(pawnFov + 0xf4) > 0.0f && camera_float(pawnFov + 0x124) > 0.0f));
     }
 
-    // The slider setter (3B9A740) stores degrees at +94 and degrees / 75 at +90.
-    // 3CBD56E scales only the world angle (+234); near (+238) goes straight
-    // to projection at 3DAA934. Use the slider once, not the zoomed world angle.
+    // The slider stores degrees at +94 and degrees / 75 at +90. Only the
+    // world angle (+234) is scaled; near (+238) goes straight to projection.
     void match_world_fov(safetyhook::Context &ctx) {
         if (static_cast<unsigned>(ctx.r8) != 1)
             return;
@@ -55,7 +54,7 @@ namespace {
         const float nativeNear = nearAngle;
         nearAngle = slider;
 
-        // R12 is the pawn passed to 49B4AC0 just before both blends.
+        // R12 is the pawn passed to the FOV getter just before both blends.
         if (!ctx.r12) return;
         const auto pawnData = *reinterpret_cast<const uintptr_t *>(ctx.r12 + 0x78);
         if (!pawnData) return;
@@ -64,15 +63,15 @@ namespace {
                           base < 180.0f * radians && scale > 0.0f && scale * base < 180.0f * radians;
         float applied = world * scale;
         if (zoom) {
-            // Mode 0 at 45E3172 just wrote both copies. Leave the blend
-            // history alone and compensate for 3BA1F60's later multiply.
+            // Mode 0 just wrote both copies. Leave the blend history alone
+            // and compensate for the later world-angle multiply.
             auto &current = *reinterpret_cast<float *>(ctx.rcx + 0x0c);
             auto &target = *reinterpret_cast<float *>(ctx.rcx + 0x10);
             if (current == world && target == world) {
                 applied = zoom_angle(base, world, base * scale);
                 current = target = applied / scale;
             }
-            // 45E30C9 selects the equipped weapon's hip angle before
+            // The game selects the equipped weapon's hip angle before
             // blending. Preserve its own zoom, not the world's zoom.
             const float hip = *reinterpret_cast<const BYTE *>(pawnFov + 0x140)
                                   ? camera_float(pawnFov + 0x144) : camera_float(ctx.rsi + 0x68);
@@ -97,40 +96,20 @@ namespace {
     }
 
     DWORD WINAPI wait_for_viewmodel(LPVOID) {
-        auto *module = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
-        auto *site = module + 0x45e319a;
-        // Profile pointer loaded by the FOV slider getter at 54F15D4.
-        constexpr BYTE profileLoad[] = {0x48, 0x8b, 0x0d, 0x0d, 0x6e, 0xd1, 0xfd};
-        constexpr BYTE worldCall[] = {0xf3, 0x41, 0x0f, 0x10, 0x0f, 0x45, 0x31, 0xc0, 0xe8, 0x59, 0xed, 0x5b, 0xff};
-        constexpr BYTE pawnGetter[] = {0x48, 0x8b, 0x41, 0x78, 0x48, 0x05, 0xe0, 0x01, 0, 0, 0xc3};
-        constexpr BYTE separate[] = {0x74, 0x12, 0xf3, 0x0f, 0x10, 0x8e, 0x48, 0x01, 0, 0, 0xeb, 0x0d};
-        constexpr BYTE shared[] = {0xf3, 0x41, 0x0f, 0x10, 0x0f, 0xe8, 0x18, 0xed, 0x5b, 0xff};
-        for (int attempt = 0; attempt < 2000; ++attempt) {
-            BYTE bytes[0x14 + sizeof(shared)];
-            BYTE load[sizeof(profileLoad)];
-            BYTE world[sizeof(worldCall)];
-            BYTE getter[sizeof(pawnGetter)];
-            if (ReadProcessMemory(GetCurrentProcess(), site, bytes, sizeof(bytes), nullptr) &&
-                !std::memcmp(bytes, separate, sizeof(separate)) &&
-                !std::memcmp(bytes + 0x14, shared, sizeof(shared)) &&
-                ReadProcessMemory(GetCurrentProcess(), site - 0x30, world, sizeof(world), nullptr) &&
-                !std::memcmp(world, worldCall, sizeof(world)) &&
-                ReadProcessMemory(GetCurrentProcess(), module + 0x49b4ac0, getter, sizeof(getter), nullptr) &&
-                !std::memcmp(getter, pawnGetter, sizeof(getter)) &&
-                ReadProcessMemory(GetCurrentProcess(), module + 0x54f15d4, load, sizeof(load), nullptr) &&
-                !std::memcmp(load, profileLoad, sizeof(load))) {
-                profileSlot = reinterpret_cast<const BYTE *const *>(module + 0x32083e8);
-                auto hook = safetyhook::MidHook::create(site + 0x19, match_world_fov);
-                if (hook) {
-                    nearFov = std::move(*hook);
-                    log::get()->info("Viewmodel FOV: following the live slider and preserving weapon aim magnification");
-                    return 0;
-                }
-                break;
+        auto *site = game::wait(game::world);
+        auto *slot = game::settings_slot(game::wait(game::profile));
+        auto *getter = game::wait(game::pawn);
+        if (site && slot && getter) {
+            profileSlot = reinterpret_cast<const BYTE *const *>(slot);
+            auto hook = safetyhook::MidHook::create(site, match_world_fov);
+            if (hook) {
+                nearFov = std::move(*hook);
+                log::get()->info("Viewmodel FOV: following the live slider and preserving weapon aim magnification");
+                return 0;
             }
-            Sleep(5);
         }
-        log::get()->warn("Viewmodel FOV: camera hook unavailable, keeping original FOV");
+        log::get()->warn("Viewmodel FOV: camera hook unavailable (blend={}, profile={}, pawn={})",
+                         site != nullptr, slot != nullptr, getter != nullptr);
         return 0;
     }
 
@@ -142,34 +121,21 @@ namespace {
     }
 
     DWORD WINAPI wait_for_projection(LPVOID) {
-        // init::install checks the executable identity. Wait for this code
-        // to become readable and validate both calls around the multiply.
-        auto *site = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr)) + 0x3beb4d0;
-        constexpr BYTE expected[] = {
-            0xe8, 0x37, 0xc2, 0xb1, 0x02,
-            0xf3, 0x41, 0x0f, 0x59, 0xc1, // mulss xmm0, xmm9
-            0xe8, 0x0f, 0xc2, 0xb1, 0x02,
-        };
+        constexpr BYTE multiply[] = {0xf3, 0x41, 0x0f, 0x59, 0xc1};
         constexpr BYTE nops[] = {0x90, 0x90, 0x90, 0x90, 0x90};
-        for (int attempt = 0; attempt < 2000; ++attempt) {
-            BYTE bytes[sizeof(expected)];
-            if (ReadProcessMemory(GetCurrentProcess(), site, bytes, sizeof(bytes), nullptr) &&
-                !std::memcmp(bytes, expected, 5) && !std::memcmp(bytes + 10, expected + 10, 5)) {
-                if (!std::memcmp(bytes + 5, nops, sizeof(nops))) {
-                    log::get()->info("Ultrawide: external FOV correction already applied");
-                    return 0;
-                }
-                if (std::memcmp(bytes, expected, sizeof(bytes)))
-                    break;
-                auto hook = safetyhook::MidHook::create(site + 5, preserve_vertical_fov);
+        if (auto *site = game::wait(game::projection)) {
+            if (!std::memcmp(site, nops, sizeof(nops))) {
+                log::get()->info("Ultrawide: external FOV correction already applied");
+                return 0;
+            }
+            if (!std::memcmp(site, multiply, sizeof(multiply))) {
+                auto hook = safetyhook::MidHook::create(site, preserve_vertical_fov);
                 if (hook) {
                     projection = std::move(*hook);
                     log::get()->info("Ultrawide: enabled FOV correction above 16:9");
                     return 0;
                 }
-                break;
             }
-            Sleep(5);
         }
         log::get()->warn("Ultrawide: projection hook unavailable, keeping original FOV");
         return 0;
